@@ -17,18 +17,15 @@
 -- Run locally with: ilo run scripts/check-skill-tokens.ilo
 
 -- Per-module override caps (bytes/3.4 stub measurement + ~60-token headroom).
--- Caps are set for the bytes/3.4 approximation; they will be tightened once
--- the real tiktoken-rs BPE tokeniser lands (ILO-47 follow-up). Modules not
--- listed default to 1000. Stub measurements (2026-05-22):
---   ilo-language:1410  ilo-builtins-core:995  ilo-builtins-math:1323
---   ilo-builtins-io:1834  ilo-builtins-text:1114  ilo-agent:1330
+-- Caps bumped 2026-12-19 (v26.10) to cover --strict, --sandbox, external-key
+-- HMAC receipts, --cross-engine, and ilo_sandbox_run MCP tool docs.
 limit-for name:t>n
-  ?name{"ilo-language":1950
+  ?name{"ilo-language":2900
         "ilo-builtins-core":1060
         "ilo-builtins-math":1390
         "ilo-builtins-io":2550
         "ilo-builtins-text":1750
-        "ilo-agent":1700
+        "ilo-agent":2400
         _:1000}
 
 -- Ordered list of skill module names (matches Python predecessor exactly).
@@ -84,8 +81,8 @@ main>_
   col1 = padr "TOTAL" 22
   col2 = padl (str total) 5
   prnt +(+"  " col1) +col2 " tokens"
-  over-total = >total 14000
-  over-total{prnt +(+"ERROR: total " str total) " exceeds aggregate budget 14000"}
+  over-total = >total 16000
+  over-total{prnt +(+"ERROR: total " str total) " exceeds aggregate budget 16000"}
   pairs = zip names results
   failures = flt pair-failed pairs
   bad = |(>len failures 0) over-total

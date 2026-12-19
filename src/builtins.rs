@@ -1104,27 +1104,54 @@ impl Builtin {
         use crate::ast::Effect;
         match self {
             // HTTP builtins
-            Builtin::Get | Builtin::Post | Builtin::GetMany | Builtin::GetTo
-            | Builtin::Getx | Builtin::GetStream | Builtin::GetStreamH
-            | Builtin::PostStream | Builtin::PostStreamH
-            | Builtin::Del | Builtin::Hed | Builtin::Opt | Builtin::Pstx
-            | Builtin::Put | Builtin::Pat => Some(Effect::Http),
+            Builtin::Get
+            | Builtin::Post
+            | Builtin::GetMany
+            | Builtin::GetTo
+            | Builtin::Getx
+            | Builtin::GetStream
+            | Builtin::GetStreamH
+            | Builtin::PostStream
+            | Builtin::PostStreamH
+            | Builtin::Del
+            | Builtin::Hed
+            | Builtin::Opt
+            | Builtin::Pstx
+            | Builtin::Put
+            | Builtin::Pat => Some(Effect::Http),
             // Filesystem builtins
-            Builtin::Rd | Builtin::RdJson | Builtin::Rdl | Builtin::Rdjl | Builtin::Rdb
-            | Builtin::Wr | Builtin::Wra | Builtin::Wro | Builtin::Wrl
-            | Builtin::Ls | Builtin::Walk | Builtin::Glob
-            | Builtin::Fsize | Builtin::Mtime | Builtin::Isfile | Builtin::Isdir => {
-                Some(Effect::Fs)
-            }
+            Builtin::Rd
+            | Builtin::RdJson
+            | Builtin::Rdl
+            | Builtin::Rdjl
+            | Builtin::Rdb
+            | Builtin::Wr
+            | Builtin::Wra
+            | Builtin::Wro
+            | Builtin::Wrl
+            | Builtin::Ls
+            | Builtin::Walk
+            | Builtin::Glob
+            | Builtin::Fsize
+            | Builtin::Mtime
+            | Builtin::Isfile
+            | Builtin::Isdir => Some(Effect::Fs),
             // Console / env I/O
-            Builtin::Prnt | Builtin::Env | Builtin::EnvOr | Builtin::EnvAll
-            | Builtin::Rdin | Builtin::Rdinl | Builtin::ForLine => Some(Effect::Io),
+            Builtin::Prnt
+            | Builtin::Env
+            | Builtin::EnvOr
+            | Builtin::EnvAll
+            | Builtin::Rdin
+            | Builtin::Rdinl
+            | Builtin::ForLine => Some(Effect::Io),
             // Time builtins
             Builtin::Now | Builtin::NowMs | Builtin::Sleep => Some(Effect::Time),
             // Random builtins
             Builtin::Rnd | Builtin::Rndn => Some(Effect::Rand),
             // Process / external execution
-            Builtin::Run | Builtin::Run2 | Builtin::RunFullEnv | Builtin::Run2FullEnv => Some(Effect::Net),
+            Builtin::Run | Builtin::Run2 | Builtin::RunFullEnv | Builtin::Run2FullEnv => {
+                Some(Effect::Net)
+            }
             // Everything else is pure
             _ => None,
         }

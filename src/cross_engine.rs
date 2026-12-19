@@ -269,6 +269,7 @@ impl EngineDisagreement {
 }
 
 /// Compare two engine outcomes for a single shadow test call.
+#[allow(clippy::result_large_err)]
 pub fn compare_outcomes(
     test_name: &str,
     fn_name: &str,
@@ -500,8 +501,8 @@ pub fn run_cross_engine_shadow_tests(
                     let _ = interpreter::take_observations();
                     match jit_res {
                         Ok(result_bits) => {
-                            let val = vm::NanVal(result_bits)
-                                .to_value_with_program(&compiled.func_names);
+                            let val =
+                                vm::NanVal(result_bits).to_value_with_program(&compiled.func_names);
                             let jit_outcome =
                                 maybe_inject_divergence("jit", EngineOutcome::Value(val));
                             if let Err(dis) = compare_outcomes(

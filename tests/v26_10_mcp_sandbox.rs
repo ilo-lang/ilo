@@ -15,10 +15,10 @@
 //! 6. Default `strict: true` rejects unhandled `R` (`ILO-W060`) fail-closed.
 //! 7. In-project `key_path` is refused fail-closed with `ILO-R701`.
 
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use serde_json::Value;
 use tempfile::TempDir;
 
 fn ilo_bin() -> PathBuf {
@@ -82,7 +82,10 @@ impl McpSession {
             .stdout
             .read_line(&mut line)
             .expect("read json-rpc response");
-        assert!(n > 0, "ilo mcp closed stdout unexpectedly for method={method}");
+        assert!(
+            n > 0,
+            "ilo mcp closed stdout unexpectedly for method={method}"
+        );
         let resp: Value =
             serde_json::from_str(line.trim()).expect("response line must be valid JSON");
         assert_eq!(resp["jsonrpc"], "2.0");
@@ -103,8 +106,7 @@ impl McpSession {
         let text = result["content"][0]["text"]
             .as_str()
             .expect("content[0].text must be a JSON string");
-        let parsed: Value =
-            serde_json::from_str(text).expect("content[0].text must parse as JSON");
+        let parsed: Value = serde_json::from_str(text).expect("content[0].text must parse as JSON");
         // Verify structuredContent matches text JSON verbatim.
         assert_eq!(result["structuredContent"], parsed);
         (is_error, parsed)
@@ -300,7 +302,10 @@ fn mcp_sandbox_denies_fs_and_env_by_default_and_allows_when_enabled() {
     let (env_denied_err, env_denied) = mcp.call_sandbox(serde_json::json!({
         "code": env_code,
     }));
-    assert!(env_denied_err, "env-or must fail closed under default sandbox");
+    assert!(
+        env_denied_err,
+        "env-or must fail closed under default sandbox"
+    );
     assert_eq!(env_denied["ok"], false);
     assert_ne!(env_denied["exit_code"], 0);
     let env_diag_str = env_denied["diagnostics"].to_string();
@@ -314,7 +319,10 @@ fn mcp_sandbox_denies_fs_and_env_by_default_and_allows_when_enabled() {
         "code": env_code,
         "allow_env": true,
     }));
-    assert!(!env_ok_err, "env-or with allow_env=true must succeed; got {env_ok}");
+    assert!(
+        !env_ok_err,
+        "env-or with allow_env=true must succeed; got {env_ok}"
+    );
     assert_eq!(env_ok["ok"], true);
     assert_eq!(env_ok["exit_code"], 0);
     assert!(
@@ -327,10 +335,16 @@ fn mcp_sandbox_denies_fs_and_env_by_default_and_allows_when_enabled() {
         "code": rd_code,
         "allow_fs": true,
     }));
-    assert!(!rd_ok_err, "rd with allow_fs=true must succeed; got {rd_ok}");
+    assert!(
+        !rd_ok_err,
+        "rd with allow_fs=true must succeed; got {rd_ok}"
+    );
     assert_eq!(rd_ok["ok"], true);
     assert!(
-        rd_ok["stdout"].as_str().unwrap().contains("sandbox-file-body"),
+        rd_ok["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox-file-body"),
         "expected file contents; got {rd_ok}"
     );
 }
@@ -396,7 +410,10 @@ fn mcp_sandbox_enforces_max_steps_strict_mode_and_external_key_boundary() {
         "code": "main>n;42\n",
         "key_path": bad_key.to_str().unwrap(),
     }));
-    assert!(key_only_err, "in-project key_path without receipt_path must fail closed");
+    assert!(
+        key_only_err,
+        "in-project key_path without receipt_path must fail closed"
+    );
     assert!(
         key_only_res["diagnostics"].to_string().contains("ILO-R701"),
         "expected ILO-R701; got {key_only_res}"
@@ -406,7 +423,10 @@ fn mcp_sandbox_enforces_max_steps_strict_mode_and_external_key_boundary() {
     let (ok_after_err, ok_after) = mcp.call_sandbox(serde_json::json!({
         "code": "main>n;+20 22\n",
     }));
-    assert!(!ok_after_err, "follow-up valid run should succeed; got {ok_after}");
+    assert!(
+        !ok_after_err,
+        "follow-up valid run should succeed; got {ok_after}"
+    );
     assert_eq!(ok_after["ok"], true);
     assert_eq!(ok_after["stdout"], "42");
 }
@@ -442,7 +462,10 @@ fn mcp_sandbox_handles_test_only_modules_infinite_while_and_inline_receipts() {
         "code": lib_code,
         "key_path": key_path.to_str().unwrap(),
     }));
-    assert!(!inline_err, "inline receipt run must succeed; got {inline_res}");
+    assert!(
+        !inline_err,
+        "inline receipt run must succeed; got {inline_res}"
+    );
     assert_eq!(inline_res["ok"], true);
     assert_eq!(inline_res["receipt_path"], Value::Null);
     assert!(
@@ -465,4 +488,3 @@ fn mcp_sandbox_handles_test_only_modules_infinite_while_and_inline_receipts() {
         "expected ILO-R018; got {inf_res}"
     );
 }
-

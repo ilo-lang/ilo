@@ -487,12 +487,13 @@ fn create_default_key(key_path: &Path) -> Result<Vec<u8>, ReceiptError> {
                     key_path.display()
                 ))
             })?;
-        f.write_all(format!("{hex_key}\n").as_bytes()).map_err(|e| {
-            ReceiptError::verify_failed(format!(
-                "cannot write receipt key '{}': {e}",
-                key_path.display()
-            ))
-        })?;
+        f.write_all(format!("{hex_key}\n").as_bytes())
+            .map_err(|e| {
+                ReceiptError::verify_failed(format!(
+                    "cannot write receipt key '{}': {e}",
+                    key_path.display()
+                ))
+            })?;
     }
     #[cfg(not(unix))]
     {
@@ -506,12 +507,13 @@ fn create_default_key(key_path: &Path) -> Result<Vec<u8>, ReceiptError> {
                     key_path.display()
                 ))
             })?;
-        f.write_all(format!("{hex_key}\n").as_bytes()).map_err(|e| {
-            ReceiptError::verify_failed(format!(
-                "cannot write receipt key '{}': {e}",
-                key_path.display()
-            ))
-        })?;
+        f.write_all(format!("{hex_key}\n").as_bytes())
+            .map_err(|e| {
+                ReceiptError::verify_failed(format!(
+                    "cannot write receipt key '{}': {e}",
+                    key_path.display()
+                ))
+            })?;
     }
 
     Ok(raw_bytes.to_vec())
@@ -528,9 +530,8 @@ pub fn sign_receipt_in_memory(
     let key_bytes = load_key_bytes(explicit_key, Some(input.source_path), allow_autogen_default)?;
 
     let source_sha256 = sha256_hex(input.source_bytes);
-    let source_str = std::str::from_utf8(input.source_bytes).map_err(|e| {
-        ReceiptError::verify_failed(format!("source file is not valid UTF-8: {e}"))
-    })?;
+    let source_str = std::str::from_utf8(input.source_bytes)
+        .map_err(|e| ReceiptError::verify_failed(format!("source file is not valid UTF-8: {e}")))?;
     let artefact_sha256 = compute_artefact_sha256_from_source(source_str)?;
     let tests_digest = compute_tests_digest(input.program, input.test_transcript);
     let policy_digest = compute_policy_digest(input.caps, input.max_steps, input.strict_mode);
@@ -729,7 +730,15 @@ mod tests {
         let tokens = lexer::lex(src_text).unwrap();
         let spans: Vec<(lexer::Token, ast::Span)> = tokens
             .into_iter()
-            .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+            .map(|(t, r)| {
+                (
+                    t,
+                    ast::Span {
+                        start: r.start,
+                        end: r.end,
+                    },
+                )
+            })
             .collect();
         let (mut prog, errs) = parser::parse(spans);
         assert!(errs.is_empty());
@@ -758,7 +767,11 @@ mod tests {
         let mut tampered: Value =
             serde_json::from_str(&fs::read_to_string(&receipt_path).unwrap()).unwrap();
         tampered["engines_verified"] = serde_json::json!(["interp", "vm", "jit"]);
-        fs::write(&receipt_path, serde_json::to_string_pretty(&tampered).unwrap()).unwrap();
+        fs::write(
+            &receipt_path,
+            serde_json::to_string_pretty(&tampered).unwrap(),
+        )
+        .unwrap();
         let err = verify_receipt_file(&receipt_path, None, Some(&key_path)).unwrap_err();
         assert_eq!(err.code, "ILO-R702");
 
@@ -777,7 +790,11 @@ mod tests {
         // Injecting empty engines_verified into legacy receipt fails closed.
         let mut bad_legacy: Value = serde_json::from_str(&legacy_raw).unwrap();
         bad_legacy["engines_verified"] = serde_json::json!([]);
-        fs::write(&legacy_path, serde_json::to_string_pretty(&bad_legacy).unwrap()).unwrap();
+        fs::write(
+            &legacy_path,
+            serde_json::to_string_pretty(&bad_legacy).unwrap(),
+        )
+        .unwrap();
         let err2 = verify_receipt_file(&legacy_path, None, Some(&key_path)).unwrap_err();
         assert_eq!(err2.code, "ILO-R702");
     }

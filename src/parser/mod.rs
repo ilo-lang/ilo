@@ -1054,9 +1054,7 @@ impl Parser {
                 // return type), it's a top-level call expression like
                 // `prnt tri 10`. Redirect to P102 (wrap in main>_;) instead
                 // of falling through to parse_fn_decl which emits P011.
-                if Builtin::is_builtin(ident_str)
-                    && !self.line_has_return_type_marker()
-                {
+                if Builtin::is_builtin(ident_str) && !self.line_has_return_type_marker() {
                     let name = ident_str.to_string();
                     return Err(self.error_hint(
                         "ILO-P102",
@@ -1679,35 +1677,38 @@ statement boundary; bind the chain to a local first. For example, split \
                     n
                 }
                 Some(Token::RBrace) => break,
-                _ => return Err(self.error(
-                    "ILO-P016",
-                    "expected policy field name (domain, tokens, or rate)".into(),
-                )),
+                _ => {
+                    return Err(self.error(
+                        "ILO-P016",
+                        "expected policy field name (domain, tokens, or rate)".into(),
+                    ));
+                }
             };
             self.expect(&Token::Colon)?;
             match key.as_str() {
-                "domain" => {
-                    match self.peek() {
-                        Some(Token::Text(s)) => {
-                            domain = Some(s.clone());
-                            self.advance();
-                        }
-                        _ => return Err(self.error(
-                            "ILO-P016",
-                            "policy domain must be a text string".into(),
-                        )),
+                "domain" => match self.peek() {
+                    Some(Token::Text(s)) => {
+                        domain = Some(s.clone());
+                        self.advance();
                     }
-                }
+                    _ => {
+                        return Err(
+                            self.error("ILO-P016", "policy domain must be a text string".into())
+                        );
+                    }
+                },
                 "tokens" => {
                     tokens = Some(self.parse_number()?);
                 }
                 "rate" => {
                     rate = Some(self.parse_number()?);
                 }
-                _ => return Err(self.error(
-                    "ILO-P016",
-                    format!("unknown policy field '{key}' (expected domain, tokens, or rate)"),
-                )),
+                _ => {
+                    return Err(self.error(
+                        "ILO-P016",
+                        format!("unknown policy field '{key}' (expected domain, tokens, or rate)"),
+                    ));
+                }
             }
             if self.peek() == Some(&Token::Comma) {
                 self.advance();
@@ -1906,7 +1907,8 @@ statement boundary; bind the chain to a local first. For example, split \
             }
             _ => Err(self.error(
                 "ILO-P003",
-                "expected a literal (number, string, true, false, nil) in test assertion".to_string(),
+                "expected a literal (number, string, true, false, nil) in test assertion"
+                    .to_string(),
             )),
         }
     }
@@ -3194,7 +3196,9 @@ statement boundary; bind the chain to a local first. For example, split \
             // when only two operands follow. Restricting the keyword reading
             // to the literal ident `h` keeps every other bool-named subject
             // (`?ready a b`, `?ok 1 0`, …) unambiguous and unchanged.
-            if matches!(subj, Expr::Ref(n) if n == "h") && (self.can_start_operand() || self.peek() == Some(&Token::Question)) {
+            if matches!(subj, Expr::Ref(n) if n == "h")
+                && (self.can_start_operand() || self.peek() == Some(&Token::Question))
+            {
                 // ILO-537: allow nested ternary in the else-branch.
                 // When the third operand starts with `?` (a nested ternary
                 // or match), parse it as a full expression instead of a
@@ -3204,13 +3208,19 @@ statement boundary; bind the chain to a local first. For example, split \
                     let stmt = self.parse_match_stmt()?;
                     match stmt {
                         Stmt::Expr(e) => e,
-                        _ => return Err(ParseError {
-                            code: "ILO-P009",
-                            position: self.peek_span().start,
-                            message: "expected expression after `?` in ternary else-branch".into(),
-                            hint: Some("use `?cond a b` for a flat ternary or `?x{...}` for match".into()),
-                            span: self.peek_span(),
-                        }),
+                        _ => {
+                            return Err(ParseError {
+                                code: "ILO-P009",
+                                position: self.peek_span().start,
+                                message: "expected expression after `?` in ternary else-branch"
+                                    .into(),
+                                hint: Some(
+                                    "use `?cond a b` for a flat ternary or `?x{...}` for match"
+                                        .into(),
+                                ),
+                                span: self.peek_span(),
+                            });
+                        }
                     }
                 } else {
                     self.parse_prefix_binop_operand()?
@@ -4484,13 +4494,15 @@ statement boundary; bind the chain to a local first. For example, split \
                 let stmt = self.parse_match_stmt()?;
                 match stmt {
                     Stmt::Expr(e) => e,
-                    _ => return Err(ParseError {
-                        code: "ILO-P009",
-                        position: self.peek_span().start,
-                        message: "expected expression in ternary else-branch".into(),
-                        hint: None,
-                        span: self.peek_span(),
-                    }),
+                    _ => {
+                        return Err(ParseError {
+                            code: "ILO-P009",
+                            position: self.peek_span().start,
+                            message: "expected expression in ternary else-branch".into(),
+                            hint: None,
+                            span: self.peek_span(),
+                        });
+                    }
                 }
             }
         } else {
@@ -4598,7 +4610,9 @@ statement boundary; bind the chain to a local first. For example, split \
             // to write `x=?h cn "a" "b"` without falling back to a helper or
             // the brace form when the condition is an expression rather than
             // a bare bool ref.
-            if matches!(subj.as_ref(), Expr::Ref(n) if n == "h") && (self.can_start_operand() || self.peek() == Some(&Token::Question)) {
+            if matches!(subj.as_ref(), Expr::Ref(n) if n == "h")
+                && (self.can_start_operand() || self.peek() == Some(&Token::Question))
+            {
                 // ILO-537: allow nested ternary in else-branch (same fix as
                 // parse_match_stmt and parse_prefix_ternary).
                 let third = if self.peek() == Some(&Token::Question) {
@@ -6045,9 +6059,7 @@ results first: `r={first_op}a b;…r` keeps each step explicit."
         // body absorbs `prnt quad 7` from the next line as extra call args.
         // A top-level newline always means "end of current function body";
         // any ident after it is a new declaration.
-        if self.boundary_at_cursor().is_some()
-            && matches!(self.peek(), Some(Token::Ident(_)))
-        {
+        if self.boundary_at_cursor().is_some() && matches!(self.peek(), Some(Token::Ident(_))) {
             return false;
         }
         // In script-mode statement collection every top-level line is its own

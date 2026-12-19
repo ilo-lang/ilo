@@ -218,7 +218,9 @@ pub fn run_doc_tests(target_path: &Path, ilo_exe: &Path) -> Result<DocTestReport
                 .map_err(|e| format!("failed to spawn ilo check: {e}"))?;
 
             let check_ok = check_out.status.success();
-            let check_stderr = String::from_utf8_lossy(&check_out.stderr).trim().to_string();
+            let check_stderr = String::from_utf8_lossy(&check_out.stderr)
+                .trim()
+                .to_string();
 
             if block.kind == DocBlockKind::CompileFail {
                 if !check_ok {

@@ -151,10 +151,9 @@ fn eval_const_predicate(expr: &Expr) -> Option<bool> {
 fn is_statically_non_negative(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(Literal::Number(n)) => *n >= 0.0,
-        Expr::Call { function, .. } => matches!(
-            function.as_str(),
-            "abs" | "len" | "sqrt" | "exp" | "fsize"
-        ),
+        Expr::Call { function, .. } => {
+            matches!(function.as_str(), "abs" | "len" | "sqrt" | "exp" | "fsize")
+        }
         Expr::BinOp {
             op: BinOp::Multiply,
             left,
@@ -223,9 +222,7 @@ fn expr_references_var(expr: &Expr, var: &str) -> bool {
     match expr {
         Expr::Ref(name) => name == var,
         Expr::Literal(_) => false,
-        Expr::Field { object, .. } | Expr::Index { object, .. } => {
-            expr_references_var(object, var)
-        }
+        Expr::Field { object, .. } | Expr::Index { object, .. } => expr_references_var(object, var),
         Expr::Call { function, args, .. } => {
             function == var || args.iter().any(|a| expr_references_var(a, var))
         }
@@ -263,9 +260,7 @@ fn expr_references_var(expr: &Expr, var: &str) -> bool {
                 || expr_references_var(then_expr, var)
                 || expr_references_var(else_expr, var)
         }
-        Expr::MakeClosure { captures, .. } => {
-            captures.iter().any(|c| expr_references_var(c, var))
-        }
+        Expr::MakeClosure { captures, .. } => captures.iter().any(|c| expr_references_var(c, var)),
     }
 }
 
@@ -567,7 +562,12 @@ fn collect_stmt_effects(
         Stmt::Return(expr) => {
             collect_expr_effects(expr, fn_effects, functions, out);
         }
-        Stmt::Guard { condition, body, else_body, .. } => {
+        Stmt::Guard {
+            condition,
+            body,
+            else_body,
+            ..
+        } => {
             collect_expr_effects(condition, fn_effects, functions, out);
             for s in body {
                 collect_stmt_effects(&s.node, fn_effects, functions, out);
@@ -588,7 +588,9 @@ fn collect_stmt_effects(
                 }
             }
         }
-        Stmt::ForEach { collection, body, .. } => {
+        Stmt::ForEach {
+            collection, body, ..
+        } => {
             collect_expr_effects(collection, fn_effects, functions, out);
             for s in body {
                 collect_stmt_effects(&s.node, fn_effects, functions, out);
@@ -603,7 +605,13 @@ fn collect_stmt_effects(
         Stmt::Destructure { value, .. } => {
             collect_expr_effects(value, fn_effects, functions, out);
         }
-        Stmt::ForRange { start, end, step, body, .. } => {
+        Stmt::ForRange {
+            start,
+            end,
+            step,
+            body,
+            ..
+        } => {
             collect_expr_effects(start, fn_effects, functions, out);
             collect_expr_effects(end, fn_effects, functions, out);
             if let Some(s) = step {
@@ -694,7 +702,11 @@ fn collect_expr_effects(
                 collect_expr_effects(v, fn_effects, functions, out);
             }
         }
-        Expr::Ternary { condition, then_expr, else_expr } => {
+        Expr::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
             collect_expr_effects(condition, fn_effects, functions, out);
             collect_expr_effects(then_expr, fn_effects, functions, out);
             collect_expr_effects(else_expr, fn_effects, functions, out);
@@ -1718,22 +1730,6 @@ fn builtin_check_args(
             }
             (Ty::Result(Box::new(Ty::Number), Box::new(Ty::Text)), errors)
         }
-        "abs" | "flr" | "cel" | "rou" | "sqrt" | "log" | "exp" | "sin" | "cos" | "tan"
-        | "log10" | "log2" | "asin" | "acos" | "atan" => {
-            if let Some(arg) = arg_types.first()
-                && !compatible(arg, &Ty::Number)
-            {
-                errors.push(VerifyError {
-                    code: "ILO-T013",
-                    function: func_ctx.to_string(),
-                    message: format!("'{name}' expects n, got {arg}"),
-                    hint: None,
-                    span,
-                    is_warning: false,
-                });
-            }
-            (Ty::Number, errors)
-        }
         "rou" if arg_types.len() == 2 => {
             // rou x digits > n: round x to N decimal places.
             if let Some(arg) = arg_types.first()
@@ -1755,6 +1751,22 @@ fn builtin_check_args(
                     code: "ILO-T013",
                     function: func_ctx.to_string(),
                     message: format!("'rou' digits expects n, got {arg}"),
+                    hint: None,
+                    span,
+                    is_warning: false,
+                });
+            }
+            (Ty::Number, errors)
+        }
+        "abs" | "flr" | "cel" | "rou" | "sqrt" | "log" | "exp" | "sin" | "cos" | "tan"
+        | "log10" | "log2" | "asin" | "acos" | "atan" => {
+            if let Some(arg) = arg_types.first()
+                && !compatible(arg, &Ty::Number)
+            {
+                errors.push(VerifyError {
+                    code: "ILO-T013",
+                    function: func_ctx.to_string(),
+                    message: format!("'{name}' expects n, got {arg}"),
                     hint: None,
                     span,
                     is_warning: false,
@@ -5297,7 +5309,7 @@ impl VerifyContext {
                 Decl::Use { .. } => {}           // resolved before verify — skip
                 Decl::VersionPragma { .. } => {} // pragma — no verification needed
                 Decl::Error { .. } => {}         // poison node — skip silently
-                Decl::Test { .. } => {}         // shadow test block — skip during verify
+                Decl::Test { .. } => {}          // shadow test block — skip during verify
             }
         }
 
@@ -5573,13 +5585,25 @@ impl VerifyContext {
         // Build a map of function name -> declared effect sigils for transitive checks.
         let mut fn_effects: HashMap<String, HashSet<Effect>> = HashMap::new();
         for decl in &program.declarations {
-            if let Decl::Function { name, effect_sigils, .. } = decl {
+            if let Decl::Function {
+                name,
+                effect_sigils,
+                ..
+            } = decl
+            {
                 fn_effects.insert(name.clone(), effect_sigils.iter().copied().collect());
             }
         }
 
         for decl in &program.declarations {
-            let Decl::Function { name, body, effect_sigils, span, .. } = decl else {
+            let Decl::Function {
+                name,
+                body,
+                effect_sigils,
+                span,
+                ..
+            } = decl
+            else {
                 continue;
             };
             if self.parse_failed_fns.contains_key(name) {
@@ -5819,7 +5843,13 @@ impl VerifyContext {
                     }
                 }
                 Stmt::Let { value, .. } => {
-                    self.check_preconditions_in_expr(caller, value, spanned.span, preconds, &guards);
+                    self.check_preconditions_in_expr(
+                        caller,
+                        value,
+                        spanned.span,
+                        preconds,
+                        &guards,
+                    );
                 }
                 Stmt::Expr(expr) => {
                     self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
@@ -5831,11 +5861,23 @@ impl VerifyContext {
                     self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
                 }
                 Stmt::Destructure { value, .. } => {
-                    self.check_preconditions_in_expr(caller, value, spanned.span, preconds, &guards);
+                    self.check_preconditions_in_expr(
+                        caller,
+                        value,
+                        spanned.span,
+                        preconds,
+                        &guards,
+                    );
                 }
                 Stmt::Match { subject, arms, .. } => {
                     if let Some(s) = subject {
-                        self.check_preconditions_in_expr(caller, s, spanned.span, preconds, &guards);
+                        self.check_preconditions_in_expr(
+                            caller,
+                            s,
+                            spanned.span,
+                            preconds,
+                            &guards,
+                        );
                     }
                     for arm in arms {
                         self.check_preconditions_in_stmts(caller, &arm.body, preconds, &guards);
@@ -5856,7 +5898,13 @@ impl VerifyContext {
                 Stmt::ForRange {
                     start, end, body, ..
                 } => {
-                    self.check_preconditions_in_expr(caller, start, spanned.span, preconds, &guards);
+                    self.check_preconditions_in_expr(
+                        caller,
+                        start,
+                        spanned.span,
+                        preconds,
+                        &guards,
+                    );
                     self.check_preconditions_in_expr(caller, end, spanned.span, preconds, &guards);
                     self.check_preconditions_in_stmts(caller, body, preconds, &guards);
                 }
@@ -5903,9 +5951,10 @@ impl VerifyContext {
                             format!(
                                 "call to '{function}' may violate precondition {precond_str} — add a guard"
                             ),
-                            Some(format!(
+                            Some(
                                 "guard before the call: negate the condition (e.g. for req b!=0, add `=b 0 ^\"...\"` before the call) or pass a statically valid literal"
-                            )),
+                                    .to_string(),
+                            ),
                             Some(span),
                         );
                     }
@@ -6185,7 +6234,8 @@ impl VerifyContext {
             // scope before verifying this statement (so rebinding an outer var
             // inside a loop/guard block doesn't trigger a false ILO-W060).
             let let_was_outer = match &spanned.node {
-                Stmt::Let { name, .. } if name != "_" && scope.len() > 1 => scope[..scope.len() - 1]
+                Stmt::Let { name, .. } if name != "_" && scope.len() > 1 => scope
+                    [..scope.len() - 1]
                     .iter()
                     .any(|f| f.contains_key(name)),
                 _ => false,
@@ -6805,10 +6855,11 @@ impl VerifyContext {
                              '(x:t>t;{name} x)' (paren form) or '{{x> {name} x}}' (brace form)"
                         ))
                     } else {
-                        let base_hint = kebab_subtract_hint(name, candidates.iter()).or_else(|| {
-                            closest_match(name, candidates.iter())
-                                .map(|s| format!("did you mean '{s}'?"))
-                        });
+                        let base_hint =
+                            kebab_subtract_hint(name, candidates.iter()).or_else(|| {
+                                closest_match(name, candidates.iter())
+                                    .map(|s| format!("did you mean '{s}'?"))
+                            });
                         // ILO-504: append hoisting advisory for all undefined
                         // variables. Nested fn declarations are silently
                         // hoisted to siblings in single-line form; if the
@@ -6912,9 +6963,7 @@ impl VerifyContext {
                             "pst" | "put" | "pat" | "pstx" | "wr" | "padl" | "padr"
                         ) {
                             "2 or 3".to_string()
-                        } else if callee == "min" || callee == "max" {
-                            "1 or 2".to_string()
-                        } else if callee == "rou" {
+                        } else if callee == "min" || callee == "max" || callee == "rou" {
                             "1 or 2".to_string()
                         } else if callee == "run" || callee == "run2" {
                             "2 or 3".to_string()
@@ -10306,7 +10355,8 @@ mod tests {
                         ty: Type::Number,
                     }],
                     return_type: rnt.clone(),
-                    effect_set: None, effect_sigils: vec![],
+                    effect_set: None,
+                    effect_sigils: vec![],
                     precondition: None,
                     postcondition: None,
                     body: vec![Spanned::unknown(Stmt::Expr(Expr::Ok(Box::new(Expr::Ref(
@@ -10322,7 +10372,8 @@ mod tests {
                         ty: Type::Number,
                     }],
                     return_type: rnt,
-                    effect_set: None, effect_sigils: vec![],
+                    effect_set: None,
+                    effect_sigils: vec![],
                     precondition: None,
                     postcondition: None,
                     body: vec![
@@ -10368,7 +10419,8 @@ mod tests {
                         ty: Type::Number,
                     }],
                     return_type: Type::Number,
-                    effect_set: None, effect_sigils: vec![],
+                    effect_set: None,
+                    effect_sigils: vec![],
                     precondition: None,
                     postcondition: None,
                     body: vec![Spanned::unknown(Stmt::Expr(Expr::Ref("x".to_string())))],
@@ -10382,7 +10434,8 @@ mod tests {
                         ty: Type::Number,
                     }],
                     return_type: Type::Result(Box::new(Type::Number), Box::new(Type::Text)),
-                    effect_set: None, effect_sigils: vec![],
+                    effect_set: None,
+                    effect_sigils: vec![],
                     precondition: None,
                     postcondition: None,
                     body: vec![Spanned::unknown(Stmt::Expr(Expr::Call {
@@ -10421,7 +10474,8 @@ mod tests {
                         ty: Type::Number,
                     }],
                     return_type: rnt,
-                    effect_set: None, effect_sigils: vec![],
+                    effect_set: None,
+                    effect_sigils: vec![],
                     precondition: None,
                     postcondition: None,
                     body: vec![Spanned::unknown(Stmt::Expr(Expr::Ok(Box::new(Expr::Ref(
@@ -10437,7 +10491,8 @@ mod tests {
                         ty: Type::Number,
                     }],
                     return_type: Type::Number,
-                    effect_set: None, effect_sigils: vec![],
+                    effect_set: None,
+                    effect_sigils: vec![],
                     precondition: None,
                     postcondition: None,
                     body: vec![Spanned::unknown(Stmt::Expr(Expr::Call {
@@ -12826,7 +12881,8 @@ mod tests {
                     ty: Type::List(Box::new(Type::Text)),
                 }],
                 return_type: Type::Text,
-                effect_set: None, effect_sigils: vec![],
+                effect_set: None,
+                effect_sigils: vec![],
                 precondition: None,
                 postcondition: None,
                 body: vec![Spanned::unknown(Stmt::Match {
@@ -13064,7 +13120,8 @@ mod tests {
                     ty: Type::Number,
                 }],
                 return_type: Type::Number,
-                effect_set: None, effect_sigils: vec![],
+                effect_set: None,
+                effect_sigils: vec![],
                 precondition: None,
                 postcondition: None,
                 body: vec![Spanned::unknown(Stmt::Match {
@@ -13111,7 +13168,8 @@ mod tests {
                 name: "f".to_string(),
                 params: vec![],
                 return_type: Type::Any,
-                effect_set: None, effect_sigils: vec![],
+                effect_set: None,
+                effect_sigils: vec![],
                 precondition: None,
                 postcondition: None,
                 body: vec![Spanned::unknown(Stmt::Expr(Expr::Literal(Literal::Nil)))],
@@ -13146,7 +13204,8 @@ mod tests {
                     ty: Type::Number,
                 }],
                 return_type: Type::Text,
-                effect_set: None, effect_sigils: vec![],
+                effect_set: None,
+                effect_sigils: vec![],
                 precondition: None,
                 postcondition: None,
                 body: vec![Spanned::unknown(Stmt::Expr(Expr::Ternary {

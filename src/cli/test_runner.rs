@@ -165,10 +165,7 @@ fn resolve_targets(path: &Path) -> Result<Vec<PathBuf>, String> {
 /// almost always a mistake worth surfacing).
 pub fn run(args: TestArgs, as_json: bool) -> i32 {
     if args.doc {
-        let target = args
-            .path
-            .as_deref()
-            .unwrap_or("README.md");
+        let target = args.path.as_deref().unwrap_or("README.md");
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
@@ -287,6 +284,7 @@ pub fn run(args: TestArgs, as_json: bool) -> i32 {
                 let label = format!("{}::{}{engine_tag}", file.display(), func_label);
 
                 let out = Command::new(&exe)
+                    .env("ILO_NO_EXT_HINT", "1")
                     .arg(file)
                     .arg(engine.flag)
                     .args(&case.run_args)

@@ -41,16 +41,17 @@ calc x:n>n
 
     // Must pass `--strict` too (pure observation does not require /io).
     let (ok_check, _, stderr_c) = run_ilo(&["check", "--strict", src_path.to_str().unwrap()]);
-    assert!(ok_check, "check --strict with #observe must pass; stderr={stderr_c}");
+    assert!(
+        ok_check,
+        "check --strict with #observe must pass; stderr={stderr_c}"
+    );
 
-    let (ok, stdout, stderr) = run_ilo(&[
-        "run",
-        "--json",
-        src_path.to_str().unwrap(),
-        "calc",
-        "10",
-    ]);
-    assert!(ok, "ilo run --json must pass; stdout={stdout} stderr={stderr}");
+    let (ok, stdout, stderr) =
+        run_ilo(&["run", "--json", src_path.to_str().unwrap(), "calc", "10"]);
+    assert!(
+        ok,
+        "ilo run --json must pass; stdout={stdout} stderr={stderr}"
+    );
 
     let parsed: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("stdout must be valid JSON");
@@ -87,14 +88,21 @@ test triple { ok triple 4 12 }
     std::fs::write(&src_path, src).unwrap();
 
     let (ok, stdout, stderr) = run_ilo(&["check", "--json", src_path.to_str().unwrap()]);
-    assert!(ok, "ilo check --json must pass; stdout={stdout} stderr={stderr}");
+    assert!(
+        ok,
+        "ilo check --json must pass; stdout={stdout} stderr={stderr}"
+    );
 
     let lines: Vec<serde_json::Value> = stdout
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("each observe line must be valid JSON"))
         .collect();
-    assert_eq!(lines.len(), 1, "expected 1 shadow-test observe event; got {lines:?}");
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected 1 shadow-test observe event; got {lines:?}"
+    );
     assert_eq!(lines[0]["kind"], "observe");
     assert_eq!(lines[0]["label"], "tripled");
     assert_eq!(lines[0]["value"], 12);
@@ -145,7 +153,10 @@ echo skipped non-ilo fence
     std::fs::write(&md_path, md).unwrap();
 
     let (ok, stdout, stderr) = run_ilo(&["test", "--doc", md_path.to_str().unwrap(), "--json"]);
-    assert!(ok, "valid doc-test must exit 0; stdout={stdout} stderr={stderr}");
+    assert!(
+        ok,
+        "valid doc-test must exit 0; stdout={stdout} stderr={stderr}"
+    );
     let report: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("doc test --json must output valid JSON");
     assert_eq!(report["total"], 3);
@@ -172,7 +183,10 @@ broken>n;\"wrong-return-type\"
     std::fs::write(&md_path, md).unwrap();
 
     let (ok, stdout, stderr) = run_ilo(&["test", "--doc", md_path.to_str().unwrap(), "--json"]);
-    assert!(!ok, "broken doc snippet must exit non-zero; stdout={stdout} stderr={stderr}");
+    assert!(
+        !ok,
+        "broken doc snippet must exit non-zero; stdout={stdout} stderr={stderr}"
+    );
 
     let report: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("broken doc test --json must output valid JSON");
@@ -202,8 +216,7 @@ fn doc_test_passes_on_compact_spec_and_skill_md() {
     assert_eq!(rep_c["failed"], 0, "rep_c={rep_c}");
 
     let skill = repo_root().join("skills/ilo/SKILL.md");
-    let (ok_s, stdout_s, stderr_s) =
-        run_ilo(&["test", "--doc", skill.to_str().unwrap(), "--json"]);
+    let (ok_s, stdout_s, stderr_s) = run_ilo(&["test", "--doc", skill.to_str().unwrap(), "--json"]);
     assert!(
         ok_s,
         "skills/ilo/SKILL.md doc tests must pass; stdout={stdout_s} stderr={stderr_s}"

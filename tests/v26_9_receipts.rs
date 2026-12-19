@@ -75,7 +75,10 @@ fn receipt_sign_and_verify_roundtrip_passes() {
     assert_eq!(receipt_json["schema_version"], 1);
     assert_eq!(receipt_json["tests_passed"], 2);
     assert_eq!(receipt_json["strict_mode"], true);
-    assert_eq!(receipt_json["engines_verified"], serde_json::json!(["interp"]));
+    assert_eq!(
+        receipt_json["engines_verified"],
+        serde_json::json!(["interp"])
+    );
     assert!(!receipt_json["source_sha256"].as_str().unwrap().is_empty());
     assert!(!receipt_json["artefact_sha256"].as_str().unwrap().is_empty());
     assert!(!receipt_json["tests_digest"].as_str().unwrap().is_empty());
@@ -85,7 +88,10 @@ fn receipt_sign_and_verify_roundtrip_passes() {
     // Ensure raw key material NEVER leaks into receipt.json.
     let raw_key = std::fs::read_to_string(&key_path).unwrap();
     let raw_receipt = std::fs::read_to_string(&receipt_path).unwrap();
-    assert!(!raw_receipt.contains(raw_key.trim()), "key must never appear in receipt.json");
+    assert!(
+        !raw_receipt.contains(raw_key.trim()),
+        "key must never appear in receipt.json"
+    );
 
     // Verify succeeds with exit 0 and `{"ok": true, ...}`.
     let (ok_verify, stdout_v, stderr_v) = run_ilo(
@@ -98,7 +104,10 @@ fn receipt_sign_and_verify_roundtrip_passes() {
         ],
         &[],
     );
-    assert!(ok_verify, "receipt verify must succeed; stdout={stdout_v} stderr={stderr_v}");
+    assert!(
+        ok_verify,
+        "receipt verify must succeed; stdout={stdout_v} stderr={stderr_v}"
+    );
     let verified: serde_json::Value = serde_json::from_str(stdout_v.trim()).unwrap();
     assert_eq!(verified["ok"], true);
     assert_eq!(verified["tests_passed"], 2);
@@ -305,8 +314,14 @@ fn in_project_key_refused_fail_closed_on_sign_and_verify() {
         &[],
     );
     assert!(!ok_sign, "in-project key must be refused on sign");
-    assert!(stderr_sign.contains("ILO-R701"), "expected ILO-R701; stderr={stderr_sign}");
-    assert!(!receipt_path.exists(), "receipt must NOT be written when key is refused");
+    assert!(
+        stderr_sign.contains("ILO-R701"),
+        "expected ILO-R701; stderr={stderr_sign}"
+    );
+    assert!(
+        !receipt_path.exists(),
+        "receipt must NOT be written when key is refused"
+    );
 
     let (ok_sign_env, _, stderr_env) = run_ilo(
         &[
@@ -317,8 +332,14 @@ fn in_project_key_refused_fail_closed_on_sign_and_verify() {
         ],
         &[("ILO_RECEIPT_KEY", bad_key.to_str().unwrap())],
     );
-    assert!(!ok_sign_env, "in-project $ILO_RECEIPT_KEY must be refused on sign");
-    assert!(stderr_env.contains("ILO-R701"), "expected ILO-R701; stderr={stderr_env}");
+    assert!(
+        !ok_sign_env,
+        "in-project $ILO_RECEIPT_KEY must be refused on sign"
+    );
+    assert!(
+        stderr_env.contains("ILO-R701"),
+        "expected ILO-R701; stderr={stderr_env}"
+    );
 
     // Now sign legitimately with an external key, then verify with in-project key -> MUST refuse with ILO-R701.
     let good_key = write_hex_key(&key_dir, "outside.key", 0x66);
@@ -333,7 +354,10 @@ fn in_project_key_refused_fail_closed_on_sign_and_verify() {
         ],
         &[],
     );
-    assert!(ok_good_sign, "external key sign must pass; stderr={stderr_gs}");
+    assert!(
+        ok_good_sign,
+        "external key sign must pass; stderr={stderr_gs}"
+    );
 
     let (ok_verify_bad, stdout_vb, _) = run_ilo(
         &[
@@ -371,7 +395,10 @@ fn default_home_key_auto_generated_with_0600_perms_and_failed_check_writes_no_re
         &[("HOME", fake_home.path().to_str().unwrap())],
     );
     assert!(!ok_bad, "failing strict check must exit non-zero");
-    assert!(!bad_receipt.exists(), "failing check must not write receipt");
+    assert!(
+        !bad_receipt.exists(),
+        "failing check must not write receipt"
+    );
 
     // Passing check with isolated HOME auto-generates ~/.ilo/receipt.key with 0600 perms.
     let ok_src = proj.path().join("ok.@");
@@ -387,15 +414,28 @@ fn default_home_key_auto_generated_with_0600_perms_and_failed_check_writes_no_re
         ],
         &[("HOME", fake_home.path().to_str().unwrap())],
     );
-    assert!(ok_sign, "default home key sign must succeed; stderr={stderr_sign}");
+    assert!(
+        ok_sign,
+        "default home key sign must succeed; stderr={stderr_sign}"
+    );
 
     let generated_key = fake_home.path().join(".ilo").join("receipt.key");
-    assert!(generated_key.is_file(), "default key must be auto-generated");
+    assert!(
+        generated_key.is_file(),
+        "default key must be auto-generated"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&generated_key).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "auto-generated receipt.key must have 0600 permissions");
+        let mode = std::fs::metadata(&generated_key)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "auto-generated receipt.key must have 0600 permissions"
+        );
     }
 
     // Verify using the same auto-generated HOME key passes!
@@ -403,7 +443,10 @@ fn default_home_key_auto_generated_with_0600_perms_and_failed_check_writes_no_re
         &["receipt", "verify", ok_receipt.to_str().unwrap()],
         &[("HOME", fake_home.path().to_str().unwrap())],
     );
-    assert!(ok_verify, "verify with auto-generated HOME key must pass; stdout={stdout_v} stderr={stderr_v}");
+    assert!(
+        ok_verify,
+        "verify with auto-generated HOME key must pass; stdout={stdout_v} stderr={stderr_v}"
+    );
     let parsed: serde_json::Value = serde_json::from_str(stdout_v.trim()).unwrap();
     assert_eq!(parsed["ok"], true);
 }

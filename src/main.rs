@@ -285,7 +285,7 @@ fn skill_show_cmd(name: &str, as_json: bool) -> i32 {
 /// `.@` is the canonical extension from 0.13.0 onwards; `.ilo` is retained
 /// for backward compatibility but nudges users toward the shorter form.
 fn maybe_warn_ilo_ext(source_arg: &str) {
-    if source_arg.ends_with(".ilo") {
+    if source_arg.ends_with(".ilo") && std::env::var_os("ILO_NO_EXT_HINT").is_none() {
         eprintln!(
             "hint: .ilo extension is deprecated; rename to .@ \
              (saves 1 token/filename on LLM tokenisers)"
@@ -2573,7 +2573,7 @@ fn mcp_cmd() -> i32 {
                 "jsonrpc": "2.0",
                 "id": id,
                 "error": {"code": -32601, "message": "method not found"}
-            })
+            }),
         };
 
         println!(
@@ -2597,15 +2597,18 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let (diags, _) = run_check_internal(source);
             let clean = diags.is_empty();
-            let diag_json: Vec<_> = diags.iter().map(diag_to_json).collect();
+            let _diag_json: Vec<_> = diags.iter().map(diag_to_json).collect();
             let text = if clean {
                 format!("OK: program is valid ({} diagnostics)", diags.len())
             } else {
-                let lines: Vec<_> = diags.iter().map(|d| {
-                    let code = d.code.unwrap_or("");
-                    let msg = &d.message;
-                    format!("{}: {}", code, msg)
-                }).collect();
+                let lines: Vec<_> = diags
+                    .iter()
+                    .map(|d| {
+                        let code = d.code.unwrap_or("");
+                        let msg = &d.message;
+                        format!("{}: {}", code, msg)
+                    })
+                    .collect();
                 lines.join("\n")
             };
             serde_json::json!({
@@ -2616,9 +2619,14 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
         "run" => {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let func = args.get("func").and_then(|v| v.as_str()).unwrap_or("main");
-            let cli_args: Vec<String> = args.get("args")
+            let cli_args: Vec<String> = args
+                .get("args")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
 
             // Write source to temp file, run it
@@ -2631,13 +2639,17 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             }
 
             let mut cmd_args = vec![path.to_string_lossy().to_string()];
-            if func != "main" { cmd_args.push(func.to_string()); }
+            if func != "main" {
+                cmd_args.push(func.to_string());
+            }
             cmd_args.extend(cli_args);
 
             // Use the existing run pipeline
-            let output = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "ilo".into()))
-                .args(&cmd_args)
-                .output();
+            let output = std::process::Command::new(
+                std::env::current_exe().unwrap_or_else(|_| "ilo".into()),
+            )
+            .args(&cmd_args)
+            .output();
 
             let _ = std::fs::remove_file(&path);
 
@@ -2660,7 +2672,7 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
                 Err(e) => serde_json::json!({
                     "content": [{"type": "text", "text": format!("Failed to spawn: {}", e)}],
                     "isError": true
-                })
+                }),
             }
         }
         "explain" => {
@@ -2668,21 +2680,35 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             // Reuse the explain lookup
             let text = match diagnostic::registry::lookup(code) {
                 Some(entry) => entry.long.to_string(),
-                None => format!("Unknown error code: {}. Codes have the form ILO-L001, ILO-P001, ILO-T001, ILO-R001.", code),
+                None => format!(
+                    "Unknown error code: {}. Codes have the form ILO-L001, ILO-P001, ILO-T001, ILO-R001.",
+                    code
+                ),
             };
             serde_json::json!({
                 "content": [{"type": "text", "text": text}]
             })
         }
         "constrain" => {
-            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("states");
+            let mode = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("states");
             // Export grammar — reuse the constrain logic
             let result = match mode {
                 "masks" => ilo::constrain::logit_masks_json(),
                 "completions" => {
                     let file = args.get("file").and_then(|v| v.as_str());
-                    let line = args.get("line").and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(1);
-                    let col = args.get("col").and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(1);
+                    let line = args
+                        .get("line")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(1);
+                    let col = args
+                        .get("col")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(1);
                     if let Some(f) = file {
                         if let Ok(source) = std::fs::read_to_string(f) {
                             ilo::constrain::completions_at_cursor(&source, line, col)
@@ -2692,7 +2718,7 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
                     } else {
                         serde_json::json!({"error": "file required for completions mode"})
                     }
-                },
+                }
                 _ => ilo::constrain::state_machine_json(),
             };
             let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
@@ -2712,7 +2738,10 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             }
 
             let (diags_before, _) = run_check_internal(source);
-            let fixable: Vec<_> = diags_before.iter().filter(|d| d.fix_plan.is_some()).collect();
+            let fixable: Vec<_> = diags_before
+                .iter()
+                .filter(|d| d.fix_plan.is_some())
+                .collect();
             let fixes_applied = fixable.len();
 
             // Apply fixes to the temp file content
@@ -2735,13 +2764,23 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             })
         }
         "skill" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
             let name = args.get("name").and_then(|v| v.as_str());
             match action {
                 "list" => {
-                    let items: Vec<_> = SKILLS.iter().map(|s| {
-                        format!("- {}: {}", s.name, &s.description[..s.description.len().min(80)])
-                    }).collect();
+                    let items: Vec<_> = SKILLS
+                        .iter()
+                        .map(|s| {
+                            format!(
+                                "- {}: {}",
+                                s.name,
+                                &s.description[..s.description.len().min(80)]
+                            )
+                        })
+                        .collect();
                     serde_json::json!({
                         "content": [{"type": "text", "text": items.join("\n")}]
                     })
@@ -2762,13 +2801,13 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
                 _ => serde_json::json!({
                     "content": [{"type": "text", "text": "Unknown action. Use 'list' or 'get'."}],
                     "isError": true
-                })
+                }),
             }
         }
         _ => serde_json::json!({
             "content": [{"type": "text", "text": format!("Unknown tool: {}", name)}],
             "isError": true
-        })
+        }),
     }
 }
 
@@ -3384,7 +3423,10 @@ fn decl_name(decl: &ast::Decl) -> Option<&str> {
         ast::Decl::TypeDef { name, .. } => Some(name),
         ast::Decl::Alias { name, .. } => Some(name),
         ast::Decl::SumType { name, .. } => Some(name),
-        ast::Decl::Use { .. } | ast::Decl::VersionPragma { .. } | ast::Decl::Error { .. } | ast::Decl::Test { .. } => None,
+        ast::Decl::Use { .. }
+        | ast::Decl::VersionPragma { .. }
+        | ast::Decl::Error { .. }
+        | ast::Decl::Test { .. } => None,
     }
 }
 
@@ -4116,10 +4158,16 @@ fn maybe_autoinstall_skills() {
     ];
 
     for dir in &targets {
-        if dir.join("SKILL.md").exists() { continue; }
+        if dir.join("SKILL.md").exists() {
+            continue;
+        }
         let parent = dir.parent().unwrap_or(Path::new("."));
-        if !parent.exists() { continue; }
-        if fs::create_dir_all(dir).is_err() { continue; }
+        if !parent.exists() {
+            continue;
+        }
+        if fs::create_dir_all(dir).is_err() {
+            continue;
+        }
         let _ = fs::write(dir.join("SKILL.md"), include_str!("../skills/ilo/SKILL.md"));
         for skill in SKILLS {
             let fname = format!("{}.md", skill.name);
@@ -4334,7 +4382,7 @@ fn main() {
                         max_ast_depth: None,
                         max_runtime: None,
                         max_output_bytes: None,
-            max_steps: None,
+                        max_steps: None,
                     },
                     args: raw_args,
                 },
@@ -4835,11 +4883,11 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
                     strict: false,
-            sandbox: false,
-            allow_http: None,
-            allow_fs: None,
-            allow_net: None,
-            allow_io: None,
+                    sandbox: false,
+                    allow_http: None,
+                    allow_fs: None,
+                    allow_net: None,
+                    allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4866,11 +4914,11 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
                     strict: false,
-            sandbox: false,
-            allow_http: None,
-            allow_fs: None,
-            allow_net: None,
-            allow_io: None,
+                    sandbox: false,
+                    allow_http: None,
+                    allow_fs: None,
+                    allow_net: None,
+                    allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4902,11 +4950,11 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
                     strict: false,
-            sandbox: false,
-            allow_http: None,
-            allow_fs: None,
-            allow_net: None,
-            allow_io: None,
+                    sandbox: false,
+                    allow_http: None,
+                    allow_fs: None,
+                    allow_net: None,
+                    allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4933,11 +4981,11 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
                     strict: false,
-            sandbox: false,
-            allow_http: None,
-            allow_fs: None,
-            allow_net: None,
-            allow_io: None,
+                    sandbox: false,
+                    allow_http: None,
+                    allow_fs: None,
+                    allow_net: None,
+                    allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4964,11 +5012,11 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
                     strict: false,
-            sandbox: false,
-            allow_http: None,
-            allow_fs: None,
-            allow_net: None,
-            allow_io: None,
+                    sandbox: false,
+                    allow_http: None,
+                    allow_fs: None,
+                    allow_net: None,
+                    allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -5007,11 +5055,11 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         tools_path: tools_config_path,
         mcp_path: mcp_config_path,
         strict: false,
-            sandbox: false,
-            allow_http: None,
-            allow_fs: None,
-            allow_net: None,
-            allow_io: None,
+        sandbox: false,
+        allow_http: None,
+        allow_fs: None,
+        allow_net: None,
+        allow_io: None,
         allow_read: None,
         allow_write: None,
         allow_run: None,
@@ -5171,7 +5219,15 @@ fn run_check_internal(source_arg: &str) -> (Vec<Diagnostic>, bool) {
 
     let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
         .into_iter()
-        .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+        .map(|(t, r)| {
+            (
+                t,
+                ast::Span {
+                    start: r.start,
+                    end: r.end,
+                },
+            )
+        })
         .collect();
 
     let (mut program, parse_errors) = parser::parse(token_spans);
@@ -5225,7 +5281,10 @@ fn run_check_internal(source_arg: &str) -> (Vec<Diagnostic>, bool) {
 /// Apply structured fix_plan edits from diagnostics to source files.
 fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
     if !std::path::Path::new(source_arg).is_file() {
-        eprintln!("Error: {} is not a file. ilo fix requires a file path.", source_arg);
+        eprintln!(
+            "Error: {} is not a file. ilo fix requires a file path.",
+            source_arg
+        );
         return 2;
     }
 
@@ -5244,7 +5303,10 @@ fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
         } else {
             eprintln!("No fixable diagnostics found.");
             if !diags.is_empty() {
-                eprintln!("{} diagnostic(s) remain (no structured fix plans available).", diags.len());
+                eprintln!(
+                    "{} diagnostic(s) remain (no structured fix plans available).",
+                    diags.len()
+                );
             }
         }
         return if diags.is_empty() { 0 } else { 1 };
@@ -5274,10 +5336,10 @@ fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
             }
 
             // Apply the replacement: find `before` in the line range, replace with `after`
-            let region: String = modified_lines[line_start..=line_end.min(modified_lines.len() - 1)]
-                .join("\n");
+            let region: String =
+                modified_lines[line_start..=line_end.min(modified_lines.len() - 1)].join("\n");
 
-            if let Some(idx) = region.find(&edit.before) {
+            if region.contains(&edit.before) {
                 let new_region = region.replacen(&edit.before, &edit.after, 1);
                 let new_lines: Vec<&str> = new_region.split('\n').collect();
 
@@ -5318,7 +5380,10 @@ fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
 
     // Re-check to count remaining diagnostics
     let (post_diags, post_had_errors) = run_check_internal(source_arg);
-    let remaining = post_diags.iter().filter(|d| d.severity == Severity::Error).count();
+    let remaining = post_diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
 
     if mode == OutputMode::Json {
         println!(
@@ -5340,7 +5405,11 @@ fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
         report_diagnostic(d, mode);
     }
 
-    if remaining > 0 || post_had_errors { 1 } else { 0 }
+    if remaining > 0 || post_had_errors {
+        1
+    } else {
+        0
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5504,11 +5573,8 @@ fn check_cmd(
     interpreter::clear_observations();
     if !had_errors {
         if cross_engine {
-            let report = ilo::cross_engine::run_cross_engine_shadow_tests(
-                &program,
-                &source,
-                caps.clone(),
-            );
+            let report =
+                ilo::cross_engine::run_cross_engine_shadow_tests(&program, &source, caps.clone());
             tests_passed = report.tests_passed;
             test_transcript = report.test_transcript;
             engines_verified = report.engines_verified;
@@ -6059,7 +6125,7 @@ fn dispatch_run(
             );
         }
         2
-        } else if r.dense {
+    } else if r.dense {
         println!(
             "{}",
             codegen::fmt::format(&program, codegen::fmt::FmtMode::Dense)
@@ -7341,6 +7407,7 @@ fn emit_bench_json(
 /// Returns the first engine error as a diagnostic instead of panicking: a
 /// `--bench` run of a program that cannot execute (wrong arity, runtime error)
 /// is a normal failed run, reported the same way `ilo run` reports it.
+#[allow(clippy::result_large_err)]
 fn run_bench(
     program: &ast::Program,
     func_name: Option<&str>,
@@ -7375,8 +7442,8 @@ fn run_bench(
     let start = Instant::now();
     let mut result = interpreter::Value::Nil;
     for _ in 0..iterations {
-        result =
-            interpreter::run(program, func_name, args.to_vec()).map_err(|e| Diagnostic::from(&e))?;
+        result = interpreter::run(program, func_name, args.to_vec())
+            .map_err(|e| Diagnostic::from(&e))?;
     }
     let interp_dur = start.elapsed();
     let interp_ns = interp_dur.as_nanos() / iterations as u128;
@@ -7413,7 +7480,8 @@ fn run_bench(
     let start = Instant::now();
     let mut vm_result = interpreter::Value::Nil;
     for _ in 0..iterations {
-        vm_result = vm::run(&compiled, func_name, args.to_vec()).map_err(|e| Diagnostic::from(&e))?;
+        vm_result =
+            vm::run(&compiled, func_name, args.to_vec()).map_err(|e| Diagnostic::from(&e))?;
     }
     let vm_dur = start.elapsed();
     let vm_ns = vm_dur.as_nanos() / iterations as u128;
@@ -8928,7 +8996,8 @@ mod tests {
             name: "myfunc".into(),
             params: vec![],
             return_type: ast::Type::Number,
-            effect_set: None, effect_sigils: vec![],
+            effect_set: None,
+            effect_sigils: vec![],
             precondition: None,
             postcondition: None,
             body: vec![],
@@ -9338,7 +9407,8 @@ mod tests {
             name: "f".into(),
             params: vec![],
             return_type: ast::Type::Number,
-            effect_set: None, effect_sigils: vec![],
+            effect_set: None,
+            effect_sigils: vec![],
             precondition: None,
             postcondition: None,
             body: vec![],
@@ -9888,7 +9958,8 @@ mod tests {
                 ast::Expr::Literal(ast::Literal::Number(42.0)),
             ))],
             span: ast::Span::UNKNOWN,
-            effect_set: None, effect_sigils: vec![],
+            effect_set: None,
+            effect_sigils: vec![],
             precondition: None,
             postcondition: None,
         };
@@ -9946,7 +10017,8 @@ mod tests {
                 unwrap: ast::UnwrapMode::None,
             }))],
             span: ast::Span::UNKNOWN,
-            effect_set: None, effect_sigils: vec![],
+            effect_set: None,
+            effect_sigils: vec![],
             precondition: None,
             postcondition: None,
         };
@@ -10767,11 +10839,7 @@ mod tests {
     #[test]
     fn cli_check_failing_shadow_test_exits_nonzero() {
         let file = std::env::temp_dir().join("ilo_shadow_fail_test.ilo");
-        std::fs::write(
-            &file,
-            "add a:n b:n>n;+a b\ntest add { ok add 2 3 99 }\n",
-        )
-        .unwrap();
+        std::fs::write(&file, "add a:n b:n>n;+a b\ntest add { ok add 2 3 99 }\n").unwrap();
         let out = std::process::Command::new(ilo_bin())
             .args(["check", file.to_str().unwrap()])
             .output()
@@ -10799,11 +10867,7 @@ mod tests {
     #[test]
     fn cli_check_passing_shadow_test_exits_zero() {
         let file = std::env::temp_dir().join("ilo_shadow_pass_test.ilo");
-        std::fs::write(
-            &file,
-            "add a:n b:n>n;+a b\ntest add { ok add 2 3 5 }\n",
-        )
-        .unwrap();
+        std::fs::write(&file, "add a:n b:n>n;+a b\ntest add { ok add 2 3 5 }\n").unwrap();
         let out = std::process::Command::new(ilo_bin())
             .args(["check", file.to_str().unwrap()])
             .output()
@@ -11347,7 +11411,8 @@ mod tests {
                     ty: Type::Number,
                 }],
                 return_type: Type::Number,
-                effect_set: None, effect_sigils: vec![],
+                effect_set: None,
+                effect_sigils: vec![],
                 precondition: None,
                 postcondition: None,
                 body: vec![],
@@ -11668,7 +11733,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
-            max_steps: None,
+                max_steps: None,
             },
             args: vec!["f>n;1".to_string()],
         };
@@ -13173,7 +13238,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
-            max_steps: None,
+                max_steps: None,
             },
             args: vec![],
         };
@@ -13194,7 +13259,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
-            max_steps: None,
+                max_steps: None,
             },
             args: vec![],
         };
@@ -13218,7 +13283,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
-            max_steps: None,
+                max_steps: None,
             },
             args: vec![],
         };
@@ -13241,7 +13306,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
-            max_steps: None,
+                max_steps: None,
             },
             args: vec![],
         };
@@ -13272,7 +13337,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
-            max_steps: None,
+                max_steps: None,
             },
             args: vec![],
         };

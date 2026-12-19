@@ -247,7 +247,9 @@ fn parse_for_entry_and_receipt(source: &str) -> Option<(ast::Program, bool)> {
         })
         .collect();
 
-    let has_runnable_entry = user_fns.iter().any(|(n, arity)| *n == "main" && *arity == 0)
+    let has_runnable_entry = user_fns
+        .iter()
+        .any(|(n, arity)| *n == "main" && *arity == 0)
         || (user_fns.len() == 1 && user_fns[0].1 == 0);
 
     Some((program, has_runnable_entry))

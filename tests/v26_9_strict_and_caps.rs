@@ -43,16 +43,25 @@ fn strict_blocks_unguarded_req_precondition_and_passes_when_guarded() {
     // Normal `ilo check` emits ILO-W030 warning and exits 0.
     let (ok, _, stderr) = run_ilo(&["check", &bad]);
     assert!(ok, "non-strict check should exit 0; stderr={stderr}");
-    assert!(stderr.contains("ILO-W030"), "expected ILO-W030; stderr={stderr}");
+    assert!(
+        stderr.contains("ILO-W030"),
+        "expected ILO-W030; stderr={stderr}"
+    );
 
     // `ilo check --strict` fails closed.
     let (ok_strict, _, stderr_strict) = run_ilo(&["check", "--strict", &bad]);
-    assert!(!ok_strict, "check --strict must fail on ILO-W030; stderr={stderr_strict}");
+    assert!(
+        !ok_strict,
+        "check --strict must fail on ILO-W030; stderr={stderr_strict}"
+    );
     assert!(stderr_strict.contains("ILO-W030"), "stderr={stderr_strict}");
 
     // `ilo run --strict` also fails closed BEFORE running.
     let (ok_run, _, stderr_run) = run_ilo(&["run", "--strict", &bad, "caller", "10", "2"]);
-    assert!(!ok_run, "run --strict must fail closed on ILO-W030; stderr={stderr_run}");
+    assert!(
+        !ok_run,
+        "run --strict must fail closed on ILO-W030; stderr={stderr_run}"
+    );
     assert!(stderr_run.contains("ILO-W030"), "stderr={stderr_run}");
 
     // Guarded caller satisfies `req b!=0` even with a different variable name `y`.
@@ -62,11 +71,17 @@ fn strict_blocks_unguarded_req_precondition_and_passes_when_guarded() {
         "sdiv a:n b:n>n req b!=0;/a b\ncaller x:n y:n>n;=y 0 0;sdiv x y\n",
     );
     let (ok_good, _, stderr_good) = run_ilo(&["check", "--strict", &good]);
-    assert!(ok_good, "guarded caller must pass --strict; stderr={stderr_good}");
+    assert!(
+        ok_good,
+        "guarded caller must pass --strict; stderr={stderr_good}"
+    );
 
     let (ok_run_good, stdout_good, stderr_run_good) =
         run_ilo(&["run", "--strict", &good, "caller", "10", "2"]);
-    assert!(ok_run_good, "guarded caller must run under --strict; stderr={stderr_run_good}");
+    assert!(
+        ok_run_good,
+        "guarded caller must run under --strict; stderr={stderr_run_good}"
+    );
     assert_eq!(stdout_good.trim(), "5");
 }
 
@@ -76,12 +91,18 @@ fn strict_blocks_violated_ens_postcondition_and_passes_when_satisfied() {
     let bad = write_src(&dir, "ens_bad.@", "bad-abs x:n>n ens result>=0;-1\n");
 
     let (ok_strict, _, stderr_strict) = run_ilo(&["check", "--strict", &bad]);
-    assert!(!ok_strict, "check --strict must fail on violated ens; stderr={stderr_strict}");
+    assert!(
+        !ok_strict,
+        "check --strict must fail on violated ens; stderr={stderr_strict}"
+    );
     assert!(stderr_strict.contains("ILO-W030"), "stderr={stderr_strict}");
 
     let good = write_src(&dir, "ens_good.@", "good-abs x:n>n ens result>=0;abs x\n");
     let (ok_good, _, stderr_good) = run_ilo(&["check", "--strict", &good]);
-    assert!(ok_good, "abs x satisfies ens result>=0; stderr={stderr_good}");
+    assert!(
+        ok_good,
+        "abs x satisfies ens result>=0; stderr={stderr_good}"
+    );
 }
 
 // ── 2. ILO-W051: undeclared effect sigils under --strict ─────────────────────
@@ -92,21 +113,36 @@ fn strict_blocks_undeclared_effect_sigil_and_passes_when_declared() {
     let bad_fs = write_src(&dir, "eff_bad.@", "load p:t>R t t;rd p\n");
 
     let (ok_relaxed, _, stderr_relaxed) = run_ilo(&["check", &bad_fs]);
-    assert!(ok_relaxed, "non-strict check should exit 0; stderr={stderr_relaxed}");
-    assert!(stderr_relaxed.contains("ILO-W051"), "expected ILO-W051; stderr={stderr_relaxed}");
+    assert!(
+        ok_relaxed,
+        "non-strict check should exit 0; stderr={stderr_relaxed}"
+    );
+    assert!(
+        stderr_relaxed.contains("ILO-W051"),
+        "expected ILO-W051; stderr={stderr_relaxed}"
+    );
 
     let (ok_strict, _, stderr_strict) = run_ilo(&["check", "--strict", &bad_fs]);
-    assert!(!ok_strict, "check --strict must fail on ILO-W051; stderr={stderr_strict}");
+    assert!(
+        !ok_strict,
+        "check --strict must fail on ILO-W051; stderr={stderr_strict}"
+    );
     assert!(stderr_strict.contains("ILO-W051"), "stderr={stderr_strict}");
 
     let (ok_run, _, stderr_run) = run_ilo(&["run", "--strict", &bad_fs, "load", "/nonexistent"]);
-    assert!(!ok_run, "run --strict must fail on ILO-W051; stderr={stderr_run}");
+    assert!(
+        !ok_run,
+        "run --strict must fail on ILO-W051; stderr={stderr_run}"
+    );
     assert!(stderr_run.contains("ILO-W051"), "stderr={stderr_run}");
 
     // Declaring `/fs` resolves ILO-W051.
     let good_fs = write_src(&dir, "eff_good.@", "load p:t>R t t /fs;rd p\n");
     let (ok_good, _, stderr_good) = run_ilo(&["check", "--strict", &good_fs]);
-    assert!(ok_good, "declared /fs must pass --strict; stderr={stderr_good}");
+    assert!(
+        ok_good,
+        "declared /fs must pass --strict; stderr={stderr_good}"
+    );
 }
 
 // ── 3. ILO-W060: compile-time unhandled Result (R) error check ───────────────
@@ -118,27 +154,45 @@ fn strict_blocks_unhandled_result_discard_and_ignored_binding() {
     // Case A: bare Result expression discarded at non-tail position.
     let discard_expr = write_src(&dir, "r_discard.@", "f x:t>n;num x;42\n");
     let (ok_relaxed, _, stderr_relaxed) = run_ilo(&["check", &discard_expr]);
-    assert!(ok_relaxed, "non-strict check exits 0; stderr={stderr_relaxed}");
-    assert!(stderr_relaxed.contains("ILO-W060"), "expected ILO-W060; stderr={stderr_relaxed}");
+    assert!(
+        ok_relaxed,
+        "non-strict check exits 0; stderr={stderr_relaxed}"
+    );
+    assert!(
+        stderr_relaxed.contains("ILO-W060"),
+        "expected ILO-W060; stderr={stderr_relaxed}"
+    );
 
     let (ok_strict, _, stderr_strict) = run_ilo(&["check", "--strict", &discard_expr]);
-    assert!(!ok_strict, "check --strict must fail on discarded R; stderr={stderr_strict}");
+    assert!(
+        !ok_strict,
+        "check --strict must fail on discarded R; stderr={stderr_strict}"
+    );
     assert!(stderr_strict.contains("ILO-W060"), "stderr={stderr_strict}");
 
     let (ok_run, _, stderr_run) = run_ilo(&["run", "--strict", &discard_expr, "f", "12"]);
-    assert!(!ok_run, "run --strict must fail on discarded R; stderr={stderr_run}");
+    assert!(
+        !ok_run,
+        "run --strict must fail on discarded R; stderr={stderr_run}"
+    );
     assert!(stderr_run.contains("ILO-W060"), "stderr={stderr_run}");
 
     // Case B: Result bound to a local variable that is never handled or returned.
     let ignored_let = write_src(&dir, "r_let.@", "f x:t>n;parsed=num x;42\n");
     let (ok_let, _, stderr_let) = run_ilo(&["check", "--strict", &ignored_let]);
-    assert!(!ok_let, "check --strict must fail on ignored R binding; stderr={stderr_let}");
+    assert!(
+        !ok_let,
+        "check --strict must fail on ignored R binding; stderr={stderr_let}"
+    );
     assert!(stderr_let.contains("ILO-W060"), "stderr={stderr_let}");
 
     // Case C: Result discarded via `_ = ...`.
     let underscore_let = write_src(&dir, "r_under.@", "f x:t>n;_=num x;42\n");
     let (ok_under, _, stderr_under) = run_ilo(&["check", "--strict", &underscore_let]);
-    assert!(!ok_under, "check --strict must fail on `_ = num x`; stderr={stderr_under}");
+    assert!(
+        !ok_under,
+        "check --strict must fail on `_ = num x`; stderr={stderr_under}"
+    );
     assert!(stderr_under.contains("ILO-W060"), "stderr={stderr_under}");
 
     // Fixed with `?{^e:...}` match -> passes --strict.
@@ -158,7 +212,10 @@ fn strict_blocks_unhandled_result_discard_and_ignored_binding() {
     // Fixed with `!` propagation -> passes --strict.
     let handled_bang = write_src(&dir, "r_bang.@", "f x:t>R n t;v=num! x;~v\n");
     let (ok_b, _, stderr_b) = run_ilo(&["check", "--strict", &handled_bang]);
-    assert!(ok_b, "propagated Result with ! must pass --strict; stderr={stderr_b}");
+    assert!(
+        ok_b,
+        "propagated Result with ! must pass --strict; stderr={stderr_b}"
+    );
 }
 
 // ── 4. Runtime capability enforcement (--sandbox / --allow-*) ────────────────
@@ -187,8 +244,7 @@ fn sandbox_denies_rd_wr_env_or_and_allows_matching_flags() {
     );
 
     let allow_fs_dir = format!("--allow-fs={}", dir.path().display());
-    let (ok_allowed, stdout_a, stderr_a) =
-        run_ilo(&["run", "--sandbox", &allow_fs_dir, &rd_prog]);
+    let (ok_allowed, stdout_a, stderr_a) = run_ilo(&["run", "--sandbox", &allow_fs_dir, &rd_prog]);
     assert!(
         ok_allowed,
         "rd must succeed with --sandbox --allow-fs=<dir>; stdout={stdout_a} stderr={stderr_a}"
@@ -202,12 +258,17 @@ fn sandbox_denies_rd_wr_env_or_and_allows_matching_flags() {
         &format!("main>R t t;wr \"{}\" \"ok\"\n", out_file.display()),
     );
     let (ok_wr_denied, stdout_wd, stderr_wd) = run_ilo(&["run", "--sandbox", &wr_prog]);
-    assert!(!ok_wr_denied, "wr must fail under --sandbox; stdout={stdout_wd} stderr={stderr_wd}");
+    assert!(
+        !ok_wr_denied,
+        "wr must fail under --sandbox; stdout={stdout_wd} stderr={stderr_wd}"
+    );
     assert!(!out_file.exists(), "denied wr must not create output file");
 
-    let (ok_wr_allowed, _, stderr_wa) =
-        run_ilo(&["run", "--sandbox", &allow_fs_dir, &wr_prog]);
-    assert!(ok_wr_allowed, "wr must succeed with --allow-fs=<dir>; stderr={stderr_wa}");
+    let (ok_wr_allowed, _, stderr_wa) = run_ilo(&["run", "--sandbox", &allow_fs_dir, &wr_prog]);
+    assert!(
+        ok_wr_allowed,
+        "wr must succeed with --allow-fs=<dir>; stderr={stderr_wa}"
+    );
     assert_eq!(std::fs::read_to_string(&out_file).unwrap(), "ok");
 
     // 4c. `env-or` blocked under `--sandbox`, allowed with `--allow-env=PATH`.
@@ -232,8 +293,7 @@ fn sandbox_denies_rd_wr_env_or_and_allows_matching_flags() {
 
     // 4d. Passing ANY `--allow-*` flag activates fail-closed mode:
     // `--allow-env=PATH` alone must still DENY `rd`!
-    let (ok_cross_denied, stdout_cd, stderr_cd) =
-        run_ilo(&["run", "--allow-env=PATH", &rd_prog]);
+    let (ok_cross_denied, stdout_cd, stderr_cd) = run_ilo(&["run", "--allow-env=PATH", &rd_prog]);
     assert!(
         !ok_cross_denied,
         "--allow-env=PATH alone must deny rd (fail-closed); stdout={stdout_cd} stderr={stderr_cd}"
@@ -264,10 +324,17 @@ fn max_steps_aborts_runaway_loop_and_allows_bounded_work() {
     );
 
     // Small bounded program finishes comfortably within step budget.
-    let small_prog = write_src(&dir, "small.@", "main>n;total=0;@i 0..5{total=+total i};total\n");
+    let small_prog = write_src(
+        &dir,
+        "small.@",
+        "main>n;total=0;@i 0..5{total=+total i};total\n",
+    );
     let (ok_small, stdout_small, stderr_small) =
         run_ilo(&["run", "--max-steps", "5000", &small_prog]);
-    assert!(ok_small, "bounded program should pass; stderr={stderr_small}");
+    assert!(
+        ok_small,
+        "bounded program should pass; stderr={stderr_small}"
+    );
     assert_eq!(stdout_small.trim(), "10");
 }
 

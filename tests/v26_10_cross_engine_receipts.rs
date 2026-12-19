@@ -202,7 +202,10 @@ fn tampering_engines_verified_in_receipt_fails_verify_closed() {
 
     let original: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&receipt_path).unwrap()).unwrap();
-    assert_eq!(original["engines_verified"], serde_json::json!(["interp", "vm"]));
+    assert_eq!(
+        original["engines_verified"],
+        serde_json::json!(["interp", "vm"])
+    );
 
     // Tamper 1: add "jit"
     let mut t_add = original.clone();
@@ -237,7 +240,10 @@ fn tampering_engines_verified_in_receipt_fails_verify_closed() {
         ],
         &[],
     );
-    assert!(!ok_rem, "removing 'vm' from engines_verified must fail verify");
+    assert!(
+        !ok_rem,
+        "removing 'vm' from engines_verified must fail verify"
+    );
     let p_rem: serde_json::Value = serde_json::from_str(out_rem.trim()).unwrap();
     assert_eq!(p_rem["ok"], false);
     assert_eq!(p_rem["code"], "ILO-R702");
@@ -245,7 +251,11 @@ fn tampering_engines_verified_in_receipt_fails_verify_closed() {
     // Tamper 3: reorder ["vm", "interp"]
     let mut t_order = original.clone();
     t_order["engines_verified"] = serde_json::json!(["vm", "interp"]);
-    std::fs::write(&receipt_path, serde_json::to_string_pretty(&t_order).unwrap()).unwrap();
+    std::fs::write(
+        &receipt_path,
+        serde_json::to_string_pretty(&t_order).unwrap(),
+    )
+    .unwrap();
     let (ok_order, _, _) = run_ilo(
         &[
             "receipt",
@@ -277,7 +287,11 @@ fn tampering_engines_verified_in_receipt_fails_verify_closed() {
     // Tamper 5: set engines_verified to []
     let mut t_empty = original.clone();
     t_empty["engines_verified"] = serde_json::json!([]);
-    std::fs::write(&receipt_path, serde_json::to_string_pretty(&t_empty).unwrap()).unwrap();
+    std::fs::write(
+        &receipt_path,
+        serde_json::to_string_pretty(&t_empty).unwrap(),
+    )
+    .unwrap();
     let (ok_empty, out_empty, _) = run_ilo(
         &[
             "receipt",
@@ -398,13 +412,7 @@ fn engine_disagreement_emits_ilo_r703_json_diff_exits_nonzero_and_refuses_receip
         message: "type mismatch".to_string(),
     };
     let dis = ilo::cross_engine::compare_outcomes(
-        "div-test",
-        "div",
-        "div 1 0",
-        "interp",
-        &err_a,
-        "vm",
-        &err_b,
+        "div-test", "div", "div 1 0", "interp", &err_a, "vm", &err_b,
     )
     .unwrap_err();
     let d = dis.to_diagnostic();
