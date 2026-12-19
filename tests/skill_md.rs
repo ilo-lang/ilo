@@ -243,6 +243,8 @@ fn body_is_thin_bootstrap() {
         "ilo skill list",
         "ilo-edit-loop",
         "ilo-examples",
+        "ilo_sandbox_run",
+        "--cross-engine",
     ] {
         assert!(
             body.contains(required),

@@ -275,7 +275,7 @@ fn max_steps_aborts_runaway_loop_and_allows_bounded_work() {
 
 #[test]
 fn explain_documents_all_new_v26_9_diagnostic_codes() {
-    for code in ["ILO-W051", "ILO-W060", "ILO-R018", "ILO-R019"] {
+    for code in ["ILO-W051", "ILO-W060", "ILO-R018", "ILO-R019", "ILO-R703"] {
         let (ok, stdout, stderr) = run_ilo(&["explain", code]);
         assert!(ok, "ilo explain {code} failed; stderr={stderr}");
         assert!(
@@ -283,4 +283,23 @@ fn explain_documents_all_new_v26_9_diagnostic_codes() {
             "ilo explain {code} missing code in output: {stdout}"
         );
     }
+}
+
+#[test]
+fn check_json_max_steps_aborts_with_structured_ilo_r018_json() {
+    let dir = TempDir::new().unwrap();
+    let spin_test = write_src(
+        &dir,
+        "spin_test.@",
+        "spin>n;total=0;@i 0..10000{total=+total i};total\ntest spin { ok spin 0 }\n",
+    );
+    let (ok, _, stderr) = run_ilo(&["check", "--json", "--max-steps", "40", &spin_test]);
+    assert!(!ok, "runaway shadow test must abort on --max-steps");
+    let line = stderr
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .expect("expected JSON error line on stderr");
+    let parsed: serde_json::Value =
+        serde_json::from_str(line).expect("check --json --max-steps abort must emit valid JSON");
+    assert_eq!(parsed["error"]["code"], "ILO-R018");
 }

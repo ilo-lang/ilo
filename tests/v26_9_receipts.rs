@@ -75,6 +75,7 @@ fn receipt_sign_and_verify_roundtrip_passes() {
     assert_eq!(receipt_json["schema_version"], 1);
     assert_eq!(receipt_json["tests_passed"], 2);
     assert_eq!(receipt_json["strict_mode"], true);
+    assert_eq!(receipt_json["engines_verified"], serde_json::json!(["interp"]));
     assert!(!receipt_json["source_sha256"].as_str().unwrap().is_empty());
     assert!(!receipt_json["artefact_sha256"].as_str().unwrap().is_empty());
     assert!(!receipt_json["tests_digest"].as_str().unwrap().is_empty());
