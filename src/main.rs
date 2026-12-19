@@ -285,11 +285,7 @@ fn skill_show_cmd(name: &str, as_json: bool) -> i32 {
 /// `.@` is the canonical extension from 0.13.0 onwards; `.ilo` is retained
 /// for backward compatibility but nudges users toward the shorter form.
 fn maybe_warn_ilo_ext(source_arg: &str) {
-    use std::io::IsTerminal;
-    if source_arg.ends_with(".ilo")
-        && std::env::var_os("ILO_NO_EXT_HINT").is_none()
-        && std::io::stderr().is_terminal()
-    {
+    if source_arg.ends_with(".ilo") && std::env::var_os("ILO_NO_EXT_HINT").is_none() {
         eprintln!(
             "hint: .ilo extension is deprecated; rename to .@ \
              (saves 1 token/filename on LLM tokenisers)"

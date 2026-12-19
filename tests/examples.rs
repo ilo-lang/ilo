@@ -102,6 +102,7 @@ fn examples() {
         for case in &cases {
             total += 1;
             let out = ilo()
+                .env("ILO_NO_EXT_HINT", "1")
                 .arg(path)
                 .args(&case.run_args)
                 .output()
