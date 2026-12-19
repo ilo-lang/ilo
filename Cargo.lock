@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "ilo"
-version = "26.8.0"
+version = "26.9.0"
 dependencies = [
  "base64",
  "chrono",

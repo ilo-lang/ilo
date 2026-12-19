@@ -2,7 +2,25 @@
 
 For the release process and tag conventions, see [RELEASING.md](RELEASING.md).
 
-## 26.8 — 2026-08 (local, unreleased)
+## 26.9 — 2026-12
+
+Fail-closed verification hardening, runtime capability sandboxing, external-key HMAC receipts, CLI `#observe`, CI-executed markdown doc tests, and a base-commit CI invariant gate.
+
+### Added
+- **Blocking `--strict` verification (`ilo check --strict`, `ilo run --strict`):** promotes contract warnings (`ILO-W030` `req`/`ens`), undeclared effect sigils (`ILO-W051`), and a new static unhandled-`Result` diagnostic (`ILO-W060`) to hard non-zero errors before execution.
+- **Fail-closed runtime capability sandbox:** `--sandbox` and `--allow-fs`, `--allow-env`, `--allow-http`, `--allow-net`, `--allow-io`, plus `--max-steps` enforced at runtime across builtins (including `env-or`, bridge/defer fallbacks, and VM bailout from JIT when caps or step limits are active).
+- **External-key HMAC receipts (`src/receipt.rs`):** `ilo check --receipt <path>` and `ilo receipt verify <path>` bind `source_sha256`, canonical pre-import AST `artefact_sha256`, shadow test transcript/count, and policy digest under constant-time HMAC-SHA256. Keys resolve strictly outside the project/git root (`--key`, `$ILO_RECEIPT_KEY`, or `~/.ilo/receipt.key` with `0600` perms); in-project/symlinked keys fail closed (`ILO-R701`) and any 1-byte tamper fails closed (`ILO-R702`).
+- **CLI-visible `#observe` directive:** `#observe "label" expr` and `#observe expr` emit structured JSON observation records directly in `ilo run --json` and `ilo check --json` output.
+- **CI-executed markdown doc tests (`ilo test --doc <file.md>`):** extracts and executes fenced `ilo`/`@` blocks from markdown docs (`compact-spec.md`, `skills/ilo/SKILL.md`), catching silent doc drift.
+- **Base-commit CI invariant gate (`.github/reviewer/mapper.py` + `engineering/invariants.md`):** reads protected file and invariant ownership rules strictly from `git show <base>:engineering/invariants.md`, failing closed on `POLICY_TAMPER` or `INVARIANT_UNCOVERED`.
+- **Pushdown brace-stack automaton v2 (`src/constrain.rs`):** integrated `compact-spec.md`, empirical benchmark record (`bench/MANIFESTO-METRIC.md`, `bench/JOURNEY.md`), and updated embedded skills with Rattle-style anti-shortcut rules.
+
+### Fixed
+- Top-level `test <fn> { ... }` shadow test declarations now parse cleanly alongside script-mode statements (`is_decl_start` / `parse_body_with`).
+- Test binary lookup (`ilo_bin()`) updated to handle Rust 1.100 `target/debug/build/ilo/<hash>/` layout.
+- Fixed broken `Triangular` example in `compact-spec.md` caught by `ilo test --doc`.
+
+## 26.8 — 2026-08
 
 Six agent-authoring features designed to reduce retries-per-correct-program across four layers of the edit loop. Independently assessed by Codex CLI and Claude Code against the ilo manifesto.
 The codegen layer. A typed HIR sits between the verified AST and code

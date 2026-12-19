@@ -4,7 +4,7 @@
 
 - GitHub: https://github.com/ilo-lang/ilo
 - Language spec: [SPEC.md](SPEC.md)
-- Current version: **26.8.0** (this working tree; `cargo install --path .` to put it on `PATH`)
+- Current version: **26.9.0** (this working tree; `cargo install --path .` to put it on `PATH`)
 
 ## What ilo is
 
