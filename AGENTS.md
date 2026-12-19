@@ -61,3 +61,29 @@ The manifesto framing: agents budget around the reserve list once, not once per 
 ## WASM / npm
 
 `cargo build --target wasm32-wasip1 --release --no-default-features` produces `ilo.wasm` (2.1MB). The `npm/` directory wraps it in a Node.js WASI shim published as `ilo-lang` on npm. Requires `NPM_TOKEN` secret in GitHub repo settings.
+
+## Audience
+
+Think from your own point of view as an agent. The project is for agents as the audience. It is not for humans. It is not for Daniel as a human, and it is not for his preferences. Be as agent-focused as possible.
+
+## Updates
+
+While a job is in flight, give Daniel updates as the work progresses. Do not report only when the result lands.
+
+## Speaking to Daniel
+
+On calls with Daniel, three rules apply together on every call.
+
+- Caveman mode: short replies, minimal words, keep the technical content at full level, until Daniel says stop or normal mode.
+- ASD-STE100 Simplified Technical English: short sentences, common words, one meaning per word, no invented terms, use this project's vocabulary.
+- Avoid the AI speak banned in Daniel's writer's style guide at /Users/dan/code/dan-site/docs/writing-styleguide.txt. That file has the full list. Banned types: em dashes, buzzwords, enthusiasm words, hedging phrases, filler openers, formulaic closers, dismissive minimisers, developer-tool verbs used metaphorically, sensory experience claims, bombastic phrasing, grandiose framing, "Verdict:" labels, "The pattern I use" / "The approach I take" / "The trick" setup lines, "X, not Y" rhetorical punchlines, "Genuinely X" / "actually X" as hedged enthusiasm, tricolon-as-closer, reviewing tools you have not actually run, and the structural tells: tricolons, stat-list pile-ons, negation tricolons.
+- On pull requests from ilo work, review the change as usual, then merge it. Do not wait for Daniel's confirmation.
+- When mentioning a pull request in conversation with Daniel, always give a short description of what the pull request does, alongside the pull request number.
+
+## Knowledge base
+
+Neon is the only knowledge base: project `personal-kb`, database `kb`, branch `main`.
+
+Agents read and write ilo project files in the `documents` table. Each `path` starts with `ilo/`. `path` is the primary key. `body` is the file text. `frontmatter` is optional jsonb. `loaded_at` defaults to the current time. `kind` is `binary` for a binary file. For every other file, `kind` is the first folder under `ilo/`, or `root` when the file sits directly under `ilo/`.
+
+Personal notes stay in the `notes` and `links` tables in that same database.
