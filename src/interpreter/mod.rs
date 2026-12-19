@@ -770,6 +770,43 @@ pub fn run(program: &Program, func_name: Option<&str>, args: Vec<Value>) -> Resu
     run_with_env(program, func_name, args, Env::new())
 }
 
+/// Structured observation emitted by `#observe "label" expr` / `#observe expr`.
+#[derive(Debug, Clone)]
+pub struct ObserveRecord {
+    pub label: String,
+    pub value: serde_json::Value,
+    pub byte_offset: usize,
+}
+
+thread_local! {
+    static OBSERVATIONS: std::cell::RefCell<Vec<ObserveRecord>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Clear any buffered `#observe` records on the current thread before a run.
+pub fn clear_observations() {
+    OBSERVATIONS.with(|cell| cell.borrow_mut().clear());
+}
+
+/// Drain all buffered `#observe` records emitted during execution on this thread.
+pub fn take_observations() -> Vec<ObserveRecord> {
+    OBSERVATIONS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
+}
+
+/// Record a single `#observe` observation event.
+pub fn push_observation(label: String, val: &Value, byte_offset: usize) {
+    let json_val = val
+        .to_json()
+        .unwrap_or_else(|_| serde_json::Value::String(val.to_string()));
+    OBSERVATIONS.with(|cell| {
+        cell.borrow_mut().push(ObserveRecord {
+            label,
+            value: json_val,
+            byte_offset,
+        });
+    });
+}
+
 /// Run with a capability policy. Operations that violate the policy return
 /// `Value::Err(...)` rather than executing; they do NOT panic or abort.
 pub fn run_with_caps(
@@ -5539,6 +5576,18 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 format!("sleep requires a number of milliseconds, got {other:?}"),
             )),
         };
+    }
+    if builtin == Some(Builtin::Observe) && args.len() == 3 {
+        let label = match &args[0] {
+            Value::Text(s) => (**s).clone(),
+            other => other.to_string(),
+        };
+        let offset = match &args[2] {
+            Value::Number(n) if *n >= 0.0 => *n as usize,
+            _ => 0,
+        };
+        push_observation(label, &args[1], offset);
+        return Ok(args[1].clone());
     }
     if builtin == Some(Builtin::Spawn) && !args.is_empty() {
         // spawn fn args... > _

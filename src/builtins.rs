@@ -594,6 +594,10 @@ pub enum Builtin {
     // Out of scope for v1 (separate tickets): join handles, channels,
     // supervision, cancellation, async runtime.
     Spawn,
+    /// `__observe label value byte_offset > T` — backing builtin for `#observe`.
+    /// Evaluates `value`, records a structured CLI-visible observation event,
+    /// and returns `value` transparently.
+    Observe,
 }
 
 impl Builtin {
@@ -763,6 +767,7 @@ impl Builtin {
             "pst-stream" => Some(Builtin::PostStream),
             "pst-stream-h" => Some(Builtin::PostStreamH),
             "spawn" => Some(Builtin::Spawn),
+            "__observe" => Some(Builtin::Observe),
             "mmap" => Some(Builtin::Mmap),
             "mget" => Some(Builtin::Mget),
             "mset" => Some(Builtin::Mset),
@@ -1006,6 +1011,7 @@ impl Builtin {
             Builtin::PostStream => "pst-stream",
             Builtin::PostStreamH => "pst-stream-h",
             Builtin::Spawn => "spawn",
+            Builtin::Observe => "__observe",
             Builtin::Mmap => "mmap",
             Builtin::Mget => "mget",
             Builtin::Mset => "mset",
@@ -1567,6 +1573,7 @@ impl Builtin {
         // bridge. Variadic shape: first arg is the callable, the rest are
         // forwarded to it. Appended last to preserve every existing on-wire tag.
         Builtin::Spawn,
+        Builtin::Observe,
     ];
 
     /// Stability tier for this builtin, sourced from `STABILITY.md`.
@@ -1616,7 +1623,9 @@ impl Builtin {
             | Builtin::PostStream
             | Builtin::PostStreamH
             // Spawn (ILO-477) — experimental until released.
-            | Builtin::Spawn => "experimental",
+            | Builtin::Spawn
+            // Structured #observe directive (v26.9) — experimental.
+            | Builtin::Observe => "experimental",
 
             // Everything else shipped in 0.12.1 or earlier → provisional.
             _ => "provisional",

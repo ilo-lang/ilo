@@ -341,6 +341,7 @@ impl TokenCat {
             Token::Caret => TokenCat::Caret,
             Token::Tilde => TokenCat::Tilde,
             Token::Dollar => TokenCat::Dollar,
+            Token::HashObserve => TokenCat::Ident,
             Token::Colon => TokenCat::Colon,
             Token::Semi => TokenCat::Semi,
             Token::Dot => TokenCat::Dot,

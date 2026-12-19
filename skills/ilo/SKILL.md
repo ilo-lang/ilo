@@ -53,7 +53,7 @@ The content lives in `skills/ilo/<name>.md`. The installed binary serves the sam
 
 **Script mode - no `main>_;` wrapper needed (ILO-439).** Bare top-level statements are collected into a synthetic `main`. `prnt +2 2` alone in a file prints 4. Mixing with declarations works when each statement starts its own top-level line:
 
-```
+```ilo
 tri n:n>n;/(*n +n 1) 2
 prnt tri 10        -- own line -> becomes main's body; prints 55
 ```
@@ -69,7 +69,7 @@ Do NOT glue the call to the declaration's line - `tri n:n>n;...;prnt tri 10` put
 
 **HTTP custom headers.** Every verb in the cluster (`get pst put pat del hed opt`) accepts an optional trailing `M t t` headers map. The two-arg `get url headers` and three-arg `pst url body headers` forms are real, not workarounds. Build the map with `mmap` + `mset`:
 
-```
+```ilo ignore
 hs=mset (mset mmap "Authorization" tok) "Accept" "application/json"
 r=get! "https://api.example.com/v1/users" hs
 ```
@@ -121,7 +121,7 @@ When in doubt: pick a 4+ char descriptive name. The token cost of an extra chara
 
 For unbounded input streams (e.g. `tail -f`, a producer that never closes stdin), use `for-line` instead of `rdinl`:
 
-```
+```ilo
 -- rdinl buffers ALL of stdin before returning — blocks on infinite/slow producers.
 -- for-line "stdin" yields one line at a time as the pipe delivers it.
 main>n;n=0;@line (for-line "stdin"){prnt line;n=+ n 1};n

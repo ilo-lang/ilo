@@ -992,6 +992,8 @@ pub(crate) fn is_tree_bridge_eligible(b: crate::builtins::Builtin, argc: usize) 
         // interpreter owns the std::thread::spawn + closure dispatch.
         // Native register-engine support is a follow-up ticket.
         (Builtin::Spawn, n) if n >= 1 => true,
+        // __observe label value offset > T — backing builtin for `#observe`.
+        (Builtin::Observe, 3) => true,
         _ => false,
     }
 }

@@ -128,6 +128,11 @@ pub enum Token {
     Tilde,
     #[token("$")]
     Dollar,
+    /// `#observe` — structured CLI-visible observation directive (`#observe expr`
+    /// or `#observe "label" expr`). Evaluates `expr`, passes its value through
+    /// transparently, and records a structured observation event.
+    #[token("#observe")]
+    HashObserve,
 
     // Punctuation
     #[token(":")]
@@ -327,6 +332,7 @@ impl Token {
             Token::Caret => "`^`".into(),
             Token::Tilde => "`~`".into(),
             Token::Dollar => "`$`".into(),
+            Token::HashObserve => "`#observe`".into(),
 
             // Punctuation
             Token::Colon => "`:`".into(),

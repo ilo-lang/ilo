@@ -688,6 +688,10 @@ pub struct TestArgs {
     /// per-engine PASS/FAIL. Defaults to `vm` (matches the in-tree harness).
     #[arg(long, value_enum, default_value = "vm")]
     pub engine: TestEngine,
+
+    /// Extract and execute fenced `ilo` / `@` code blocks from Markdown file(s).
+    #[arg(long)]
+    pub doc: bool,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]

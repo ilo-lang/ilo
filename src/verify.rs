@@ -1371,6 +1371,7 @@ const BUILTINS: &[(&str, &[&str], &str)] = &[
     // remaining args are forwarded to it. Arity is checked specially in
     // builtin_check_args (any >= 1).
     ("spawn", &["fn"], "_"),
+    ("__observe", &["t", "_", "n"], "_"),
     ("tz-offset", &["t", "n"], "R n t"),
     ("dtfmt", &["n", "t"], "R t t"),
     ("dtparse", &["t", "t"], "R n t"),
@@ -4969,6 +4970,12 @@ fn builtin_check_args(
                 });
             }
             (Ty::Nil, errors)
+        }
+        "__observe" => {
+            // `__observe label:t value:T offset:n > T` — transparent passthrough
+            // backing `#observe "label" expr` / `#observe expr`.
+            let val_ty = arg_types.get(1).cloned().unwrap_or(Ty::Unknown);
+            (val_ty, errors)
         }
         "argmax" | "argmin" | "argsort" => {
             // arg* xs:L n — element type must be number. Empty list is a

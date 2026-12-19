@@ -37,11 +37,33 @@ ERRORS: Diagnostics are JSON with code (ILO-XXXX), message, suggestion. Fix plan
 ENGINE: Tree interpreter (default). Register VM + Cranelift JIT for hot paths. ilo build produces native binary. Functions with closures (map/flt/fld) run on VM (JIT bails). All engines pass the same test suite.
 
 EXAMPLES:
-Triangular: main n:n>n;s=*n +n 1;/s 2;s
-Pipeline: sum flt {x> >x 10} map {x> *x x} (range 1 6)
-Safe divide: div a:n b:n>n;=b 0 0;/a b
-Read env: prnt env-or "HOME" "/tmp"
-Format: prnt fmt "x={:.2f}" 3.14159
-Match: ?x{"a":1;"b":2;_:0}
-Loop: @i range 0 10{prnt i}
-Grade: ?h >=x 90 "A" ?h >=x 80 "B" "C"
+```ilo
+-- Triangular number
+tri n:n>n;s=*n +n 1;/s 2
+test tri { ok tri 10 55 }
+```
+```ilo
+-- Pipeline
+main>n;sum flt {x> >x 10} map {x> *x x} (range 1 6)
+```
+```ilo
+-- Safe divide
+sdiv a:n b:n>n;=b 0 0;/a b
+test sdiv { ok sdiv 10 2 5; ok sdiv 10 0 0 }
+```
+```ilo
+-- Read env & format
+prnt env-or "HOME" "/tmp"
+prnt fmt "x={:.2f}" 3.14159
+```
+```ilo
+-- Match, loop, and grade
+pick x:t>n;?x{"a":1;"b":2;_:0}
+grade x:n>t;?h >=x 90 "A" ?h >=x 80 "B" "C"
+test pick { ok pick "a" 1; ok pick "z" 0 }
+test grade { ok grade 95 "A"; ok grade 82 "B"; ok grade 70 "C" }
+```
+```ilo
+-- Range loop
+@i 0..5{prnt i}
+```

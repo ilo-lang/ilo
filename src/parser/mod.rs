@@ -4324,6 +4324,8 @@ statement boundary; bind the chain to a local first. For example, split \
             }
             // Dollar prefix: $expr → get expr
             Some(Token::Dollar) => self.parse_dollar(),
+            // `#observe` directive: `#observe "label" expr` or `#observe expr`
+            Some(Token::HashObserve) => self.parse_observe(false),
             // Prefix binary operators: +a b, *a b, etc. — self-contained, no infix after
             Some(Token::Plus)
             | Some(Token::Star)
@@ -4380,6 +4382,62 @@ statement boundary; bind the chain to a local first. For example, split \
             function: "run".to_string(),
             args: vec![cmd, argv],
             unwrap,
+        })
+    }
+
+    /// Parse `#observe "label" expr` or `#observe expr`, desugaring to
+    /// `__observe(label, expr, byte_offset)`.
+    fn parse_observe(&mut self, in_operand: bool) -> Result<Expr> {
+        let obs_span = self.peek_span();
+        self.advance(); // consume `#observe`
+        let has_explicit_label = matches!(self.peek(), Some(Token::Text(_)))
+            && !matches!(
+                self.token_at(self.pos + 1),
+                None | Some(
+                    Token::Semi
+                        | Token::RBrace
+                        | Token::RParen
+                        | Token::RBracket
+                        | Token::Comma
+                        | Token::Colon
+                        | Token::Newline
+                )
+            )
+            && !self
+                .decl_boundary
+                .get(self.pos + 1)
+                .is_some_and(Option::is_some);
+        let (label, expr) = if has_explicit_label {
+            let lbl = match self.advance() {
+                Some(Token::Text(s)) => s.clone(),
+                _ => unreachable!(),
+            };
+            let e = if in_operand {
+                self.parse_operand()?
+            } else {
+                self.parse_expr()?
+            };
+            (lbl, e)
+        } else {
+            let e = if in_operand {
+                self.parse_operand()?
+            } else {
+                self.parse_expr()?
+            };
+            let lbl = match &e {
+                Expr::Ref(n) => n.clone(),
+                _ => "observe".to_string(),
+            };
+            (lbl, e)
+        };
+        Ok(Expr::Call {
+            function: "__observe".to_string(),
+            args: vec![
+                Expr::Literal(Literal::Text(label)),
+                expr,
+                Expr::Literal(Literal::Number(obs_span.start as f64)),
+            ],
+            unwrap: UnwrapMode::None,
         })
     }
 
@@ -5760,7 +5818,12 @@ or write `({fmt_name} \"...\" ...)` so its args are grouped."
                 // an operand which is consumed below in the same iteration.
                 // Skip the wrapper and keep going; the next non-wrapper token
                 // becomes the atom.
-                Token::Bang | Token::Tilde | Token::Caret | Token::Dollar | Token::Minus => {
+                Token::Bang
+                | Token::Tilde
+                | Token::Caret
+                | Token::Dollar
+                | Token::HashObserve
+                | Token::Minus => {
                     q += 1;
                     continue;
                 }
@@ -6014,6 +6077,7 @@ results first: `r={first_op}a b;…r` keeps each step explicit."
                     | Some(Token::Tilde)
                     | Some(Token::Caret)
                     | Some(Token::Dollar)
+                    | Some(Token::HashObserve)
             )
     }
 
@@ -6067,6 +6131,7 @@ results first: `r={first_op}a b;…r` keeps each step explicit."
                 Ok(Expr::Err(Box::new(inner)))
             }
             Some(Token::Dollar) => self.parse_dollar(),
+            Some(Token::HashObserve) => self.parse_observe(true),
             // Zero-arg builtins (`now`, `now-ms`) in operand position auto-expand
             // to a zero-arg Call. Without this, `>now-ms 0` parses `now-ms` as
             // a bare Ref and the verifier emits ILO-T004 ("undefined variable

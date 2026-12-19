@@ -163,7 +163,61 @@ fn resolve_targets(path: &Path) -> Result<Vec<PathBuf>, String> {
 /// (or no cases were discovered, which is treated as an error rather than a
 /// silent success - an `ilo test` invocation that finds nothing to do is
 /// almost always a mistake worth surfacing).
-pub fn run(args: TestArgs) -> i32 {
+pub fn run(args: TestArgs, as_json: bool) -> i32 {
+    if args.doc {
+        let target = args
+            .path
+            .as_deref()
+            .unwrap_or("README.md");
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: cannot resolve current executable: {e}");
+                return 1;
+            }
+        };
+        let report = match ilo::doc_test::run_doc_tests(Path::new(target), &exe) {
+            Ok(r) => r,
+            Err(e) => {
+                if as_json {
+                    let err_json = serde_json::json!({
+                        "schemaVersion": 1,
+                        "ok": false,
+                        "error": e,
+                    });
+                    println!("{err_json}");
+                } else {
+                    eprintln!("error: {e}");
+                }
+                return 1;
+            }
+        };
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string(&report).expect("DocTestReport serialization infallible")
+            );
+        } else {
+            for r in &report.results {
+                match r.status {
+                    "pass" => println!("PASS  {}:L{}", r.file, r.line),
+                    "skip" => println!("SKIP  {}:L{}", r.file, r.line),
+                    _ => println!(
+                        "FAIL  {}:L{} ({})",
+                        r.file,
+                        r.line,
+                        r.error.as_deref().unwrap_or("failed")
+                    ),
+                }
+            }
+            println!();
+            println!(
+                "{} passed, {} failed ({} total, {} skipped)",
+                report.passed, report.failed, report.total, report.skipped
+            );
+        }
+        return if report.failed > 0 { 1 } else { 0 };
+    }
     let path_arg = args.path.unwrap_or_else(|| "examples".to_string());
     let path = PathBuf::from(&path_arg);
 

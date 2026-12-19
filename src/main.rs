@@ -4547,7 +4547,7 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
             let func = h.func.as_deref().unwrap_or("handler");
             httpd_cmd(h.port, &h.handler, func)
         }
-        Some(cli::Cmd::Test(t)) => cli::test_runner::run(t),
+        Some(cli::Cmd::Test(t)) => cli::test_runner::run(t, cli.global.explicit_json()),
         Some(cli::Cmd::Trace(t)) => cli::trace::run(t),
         Some(cli::Cmd::Constrain(c)) => constrain_cmd(c),
         Some(cli::Cmd::Fix(f)) => fix_cmd(&f.source, f.write, cli.global.output_mode()),
@@ -5330,7 +5330,7 @@ fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
 fn check_cmd(
     source_arg: &str,
     mode: OutputMode,
-    _explicit_json: bool,
+    explicit_json: bool,
     strict: bool,
     show_effects: bool,
     caps: Arc<Caps>,
@@ -5479,6 +5479,7 @@ fn check_cmd(
     // function through the tree interpreter and comparing the result.
     let mut tests_passed: usize = 0;
     let mut test_transcript: Vec<serde_json::Value> = Vec::new();
+    interpreter::clear_observations();
     if !had_errors {
         for d in &program.declarations {
             let ast::Decl::Test { fn_name, assertions, .. } = d else {
@@ -5587,6 +5588,24 @@ fn check_cmd(
                         had_errors = true;
                     }
                 }
+            }
+        }
+    }
+
+    let check_observations = observations_to_json(&source, &interpreter::take_observations());
+    if !check_observations.is_empty() {
+        if explicit_json || matches!(mode, OutputMode::Json) {
+            for obs in &check_observations {
+                println!("{obs}");
+            }
+        } else {
+            for obs in &check_observations {
+                eprintln!(
+                    "[observe line {}] {} = {}",
+                    obs["line"],
+                    obs["label"].as_str().unwrap_or("observe"),
+                    obs["value"]
+                );
             }
         }
     }
@@ -5972,7 +5991,9 @@ fn dispatch_run(
         // Fail closed: when capability sandboxing or a `--max-steps` budget is
         // active, never bypass checks via Cranelift JIT — route through the VM.
         let engine = if matches!(r.effective_engine(), cli::Engine::Cranelift)
-            && (caps.is_restricted() || ilo::runtime_guard::max_steps() > 0)
+            && (caps.is_restricted()
+                || ilo::runtime_guard::max_steps() > 0
+                || source.contains("#observe"))
         {
             cli::Engine::Vm
         } else {
@@ -6285,7 +6306,8 @@ fn run_cranelift_engine(
                 // `with_active_registry` clears its TLS on return, so
                 // we cannot lean on the implicit context here.
                 let result = vm::NanVal(result_bits).to_value_with_program(&compiled.func_names);
-                print_value(&result, explicit_json, suppress);
+                let obs = observations_to_json(source, &interpreter::take_observations());
+                print_value_with_observations(&result, explicit_json, suppress, &obs);
                 program_exit_code(&result)
             }
             Err(vm::jit_cranelift::JitCallError::Runtime(e)) => {
@@ -6302,9 +6324,11 @@ fn run_cranelift_engine(
                 // The user asked for Cranelift but the program doesn't fit
                 // the JIT's input language; failing outright would be a
                 // worse experience than silently running on the VM.
+                interpreter::clear_observations();
                 match vm::run(&compiled, func_name, run_args) {
                     Ok(val) => {
-                        print_value(&val, explicit_json, suppress);
+                        let obs = observations_to_json(source, &interpreter::take_observations());
+                        print_value_with_observations(&val, explicit_json, suppress, &obs);
                         program_exit_code(&val)
                     }
                     Err(e) => {
@@ -6331,9 +6355,11 @@ fn run_cranelift_engine(
                 // persona harnesses can grep for reliably even when they
                 // merge or buffer stderr.
                 vm::jit_cranelift::note_jit_panic_fallback(&msg, "bytecode VM");
+                interpreter::clear_observations();
                 match vm::run(&compiled, func_name, run_args) {
                     Ok(val) => {
-                        print_value(&val, explicit_json, suppress);
+                        let obs = observations_to_json(source, &interpreter::take_observations());
+                        print_value_with_observations(&val, explicit_json, suppress, &obs);
                         program_exit_code(&val)
                     }
                     Err(e) => {
@@ -6558,9 +6584,11 @@ fn run_vm_with_provider(
         };
     }
 
+    interpreter::clear_observations();
     match vm::run_with_caps(compiled, func_name, args, caps) {
         Ok(val) => {
-            print_value(&val, explicit_json, suppress_loop_tail);
+            let obs = observations_to_json(source, &interpreter::take_observations());
+            print_value_with_observations(&val, explicit_json, suppress_loop_tail, &obs);
             program_exit_code(&val)
         }
         Err(e) => {
@@ -6644,9 +6672,11 @@ fn run_interp_with_provider(
         };
     }
 
+    interpreter::clear_observations();
     match interpreter::run_with_caps(program, func_name, args, caps) {
         Ok(val) => {
-            print_value(&val, explicit_json, suppress);
+            let obs = observations_to_json(source, &interpreter::take_observations());
+            print_value_with_observations(&val, explicit_json, suppress, &obs);
             program_exit_code(&val)
         }
         Err(e) => {
@@ -6723,9 +6753,11 @@ fn run_default(
     // reference semantics and the last-resort fallback for any program the
     // VM compile/run rejects (e.g. shapes the VM doesn't yet support).
     if let Ok(compiled) = vm::compile(program) {
+        interpreter::clear_observations();
         match vm::run_with_caps(&compiled, func_name, args.clone(), caps.clone()) {
             Ok(val) => {
-                print_value(&val, explicit_json, suppress);
+                let obs = observations_to_json(source, &interpreter::take_observations());
+                print_value_with_observations(&val, explicit_json, suppress, &obs);
                 return program_exit_code(&val);
             }
             Err(_e) => {
@@ -6739,9 +6771,11 @@ fn run_default(
     }
 
     // Fall back to interpreter
+    interpreter::clear_observations();
     match interpreter::run_with_caps(program, func_name, args, caps) {
         Ok(val) => {
-            print_value(&val, explicit_json, suppress);
+            let obs = observations_to_json(source, &interpreter::take_observations());
+            print_value_with_observations(&val, explicit_json, suppress, &obs);
             program_exit_code(&val)
         }
         Err(e) => {
@@ -6914,6 +6948,88 @@ fn body_has_top_level_prnt(body: &[ast::Spanned<ast::Stmt>]) -> bool {
 /// stream convention for failures). In JSON mode the `{"error": ...}` envelope is
 /// still written to stdout, so machine consumers can keep parsing stdout uniformly
 /// and discriminate on the top-level key.
+fn byte_offset_to_line(source: &str, byte_offset: usize) -> usize {
+    source
+        .as_bytes()
+        .iter()
+        .take(byte_offset.min(source.len()))
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+fn observations_to_json(
+    source: &str,
+    records: &[interpreter::ObserveRecord],
+) -> Vec<serde_json::Value> {
+    records
+        .iter()
+        .map(|rec| {
+            serde_json::json!({
+                "kind": "observe",
+                "label": rec.label,
+                "value": rec.value,
+                "line": byte_offset_to_line(source, rec.byte_offset),
+            })
+        })
+        .collect()
+}
+
+fn print_value_with_observations(
+    val: &interpreter::Value,
+    as_json: bool,
+    suppress_loop_tail: bool,
+    observations: &[serde_json::Value],
+) {
+    if observations.is_empty() {
+        print_value(val, as_json, suppress_loop_tail);
+        return;
+    }
+    if !as_json {
+        for obs in observations {
+            eprintln!(
+                "[observe line {}] {} = {}",
+                obs["line"],
+                obs["label"].as_str().unwrap_or("observe"),
+                obs["value"]
+            );
+        }
+        print_value(val, false, suppress_loop_tail);
+        return;
+    }
+    let json = match val {
+        interpreter::Value::Ok(inner) => {
+            let v = inner.to_json().unwrap_or(serde_json::Value::Null);
+            serde_json::json!({
+                "schemaVersion": 1,
+                "ok": v,
+                "observations": observations,
+            })
+        }
+        interpreter::Value::Err(inner) => {
+            let v = inner
+                .to_json()
+                .unwrap_or_else(|_| serde_json::Value::String(inner.to_string()));
+            serde_json::json!({
+                "schemaVersion": 1,
+                "error": {"phase": "program", "value": v},
+                "observations": observations,
+            })
+        }
+        other => {
+            let v = other
+                .to_json()
+                .unwrap_or_else(|_| serde_json::Value::String(other.to_string()));
+            serde_json::json!({
+                "schemaVersion": 1,
+                "ok": v,
+                "observations": observations,
+            })
+        }
+    };
+    println!("{}", json);
+}
+
 fn print_value(val: &interpreter::Value, as_json: bool, suppress_loop_tail: bool) {
     if !as_json {
         // Value::Err always prints to stderr — even when suppress_loop_tail

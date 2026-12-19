@@ -9,6 +9,7 @@ pub mod cli_parse;
 pub mod codegen;
 pub mod constrain;
 pub mod diagnostic;
+pub mod doc_test;
 pub mod graph;
 pub mod rng;
 pub mod hir;
