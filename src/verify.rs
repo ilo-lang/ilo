@@ -6,38 +6,78 @@ use crate::builtins::Builtin;
 // ── Precondition checker helpers ───────────────────────────────────────────
 
 /// A guard pattern extracted from a preceding braceless guard statement.
-/// Records the variable name and the value it was compared against.
+/// Records the variable name and the value it was compared against, representing
+/// what holds *after* the early-return guard did NOT fire.
 #[derive(Debug, Clone)]
 enum GuardPattern {
-    /// `=x 0 ^"..."` — x is not equal to val
+    /// `!=x val` early-returns → after guard, x == val
+    Equal(String, String),
+    /// `=x val` early-returns → after guard, x != val
     NotEqual(String, String),
-    /// `>=x 0 ^"..."` — x is greater than or equal to val
+    /// `<x val` early-returns → after guard, x >= val
     GreaterEq(String, String),
-    /// `>x 0 ^"..."` — x is greater than val
+    /// `<=x val` early-returns → after guard, x > val
     Greater(String, String),
-    /// `<=x 0 ^"..."` — x is less than or equal to val
+    /// `>x val` early-returns → after guard, x <= val
     LessEq(String, String),
-    /// `<x 0 ^"..."` — x is less than val
+    /// `>=x val` early-returns → after guard, x < val
     Less(String, String),
 }
 
-/// Extract a guard pattern from a guard condition expression.
-/// Only matches simple structural patterns:
-///   `=x val` → NotEqual(x, val)
-///   `!=x val` → NotEqual negated → not useful (that's an equality, not a guard)
-///   `>=x val` → GreaterEq(x, val)
-///   `>x val` → Greater(x, val)
-///   `<=x val` → LessEq(x, val)
-///   `<x val` → Less(x, val)
-fn extract_guard_pattern(expr: &Expr) -> Option<GuardPattern> {
+/// Extract the post-guard fact that holds when a braceless early-return guard
+/// (`cond early_ret`) does NOT trigger.
+///
+/// Examples (when `negated == false`):
+///   `=x 0 ^"..."`   → after guard, `x != 0`  (`NotEqual`)
+///   `<x 0 ^"..."`   → after guard, `x >= 0`  (`GreaterEq`)
+///   `<=x 0 ^"..."`  → after guard, `x > 0`   (`Greater`)
+///   `>x 0 ^"..."`   → after guard, `x <= 0`  (`LessEq`)
+///   `>=x 0 ^"..."`  → after guard, `x < 0`   (`Less`)
+///   `!=x 0 ^"..."`  → after guard, `x == 0`  (`Equal`)
+fn extract_guard_pattern(expr: &Expr, negated: bool) -> Option<GuardPattern> {
+    if let Expr::UnaryOp {
+        op: UnaryOp::Not,
+        operand,
+    } = expr
+    {
+        return extract_guard_pattern(operand, !negated);
+    }
     match expr {
         Expr::BinOp { op, left, right } => {
-            let (var, val) = match (left.as_ref(), right.as_ref()) {
-                (Expr::Ref(name), val_expr) => (name.clone(), format_expr(val_expr)),
+            let (var, val, eff_op) = match (left.as_ref(), right.as_ref()) {
+                (Expr::Ref(name), val_expr) => (name.clone(), format_expr(val_expr), op.clone()),
+                (val_expr, Expr::Ref(name)) => {
+                    let flipped = match op {
+                        BinOp::Equals => BinOp::Equals,
+                        BinOp::NotEquals => BinOp::NotEquals,
+                        BinOp::LessThan => BinOp::GreaterThan,
+                        BinOp::LessOrEqual => BinOp::GreaterOrEqual,
+                        BinOp::GreaterThan => BinOp::LessThan,
+                        BinOp::GreaterOrEqual => BinOp::LessOrEqual,
+                        _ => return None,
+                    };
+                    (name.clone(), format_expr(val_expr), flipped)
+                }
                 _ => return None,
             };
-            match op {
-                BinOp::Equals => Some(GuardPattern::NotEqual(var, val)),
+            // After an early-return guard `cond ret_val`, the *negation* of `cond` holds.
+            // If `negated` is true (`!cond ret_val`), `cond` itself holds.
+            let post_op = if negated {
+                eff_op
+            } else {
+                match eff_op {
+                    BinOp::Equals => BinOp::NotEquals,
+                    BinOp::NotEquals => BinOp::Equals,
+                    BinOp::LessThan => BinOp::GreaterOrEqual,
+                    BinOp::LessOrEqual => BinOp::GreaterThan,
+                    BinOp::GreaterThan => BinOp::LessOrEqual,
+                    BinOp::GreaterOrEqual => BinOp::LessThan,
+                    _ => return None,
+                }
+            };
+            match post_op {
+                BinOp::Equals => Some(GuardPattern::Equal(var, val)),
+                BinOp::NotEquals => Some(GuardPattern::NotEqual(var, val)),
                 BinOp::GreaterOrEqual => Some(GuardPattern::GreaterEq(var, val)),
                 BinOp::GreaterThan => Some(GuardPattern::Greater(var, val)),
                 BinOp::LessOrEqual => Some(GuardPattern::LessEq(var, val)),
@@ -49,45 +89,239 @@ fn extract_guard_pattern(expr: &Expr) -> Option<GuardPattern> {
     }
 }
 
-/// Check if any prior guard satisfies the precondition.
-/// Only handles simple patterns:
-///   `req b!=0` is satisfied by `NotEqual(b, "0")`
-///   `req x>=0` is satisfied by `GreaterEq(x, "0")` or `Greater(x, "0")`
-///   `req x>0` is satisfied by `Greater(x, "0")`
+/// Substitute variable references in `expr` according to `env` (used to map
+/// formal parameter names to actual call arguments for `req`, and `result` to
+/// return expressions for `ens`).
+fn substitute_expr(expr: &Expr, env: &HashMap<String, Expr>) -> Expr {
+    match expr {
+        Expr::Ref(name) => env.get(name).cloned().unwrap_or_else(|| expr.clone()),
+        Expr::BinOp { op, left, right } => Expr::BinOp {
+            op: op.clone(),
+            left: Box::new(substitute_expr(left, env)),
+            right: Box::new(substitute_expr(right, env)),
+        },
+        Expr::UnaryOp { op, operand } => Expr::UnaryOp {
+            op: op.clone(),
+            operand: Box::new(substitute_expr(operand, env)),
+        },
+        Expr::Call {
+            function,
+            args,
+            unwrap,
+        } => Expr::Call {
+            function: function.clone(),
+            args: args.iter().map(|a| substitute_expr(a, env)).collect(),
+            unwrap: *unwrap,
+        },
+        _ => expr.clone(),
+    }
+}
+
+/// Evaluate a constant predicate expression (e.g. `2 != 0`, `-1 >= 0`) when
+/// both operands are statically known literals.
+fn eval_const_predicate(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Literal(Literal::Bool(b)) => Some(*b),
+        Expr::UnaryOp {
+            op: UnaryOp::Not,
+            operand,
+        } => eval_const_predicate(operand).map(|b| !b),
+        Expr::BinOp { op, left, right } => match (left.as_ref(), right.as_ref()) {
+            (Expr::Literal(Literal::Number(a)), Expr::Literal(Literal::Number(b))) => match op {
+                BinOp::Equals => Some((a - b).abs() == 0.0),
+                BinOp::NotEquals => Some((a - b).abs() != 0.0),
+                BinOp::GreaterThan => Some(a > b),
+                BinOp::GreaterOrEqual => Some(a >= b),
+                BinOp::LessThan => Some(a < b),
+                BinOp::LessOrEqual => Some(a <= b),
+                _ => None,
+            },
+            (Expr::Literal(Literal::Text(a)), Expr::Literal(Literal::Text(b))) => match op {
+                BinOp::Equals => Some(a == b),
+                BinOp::NotEquals => Some(a != b),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// True if `expr` is statically known to produce a non-negative number (`>= 0`).
+fn is_statically_non_negative(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(Literal::Number(n)) => *n >= 0.0,
+        Expr::Call { function, .. } => matches!(
+            function.as_str(),
+            "abs" | "len" | "sqrt" | "exp" | "fsize"
+        ),
+        Expr::BinOp {
+            op: BinOp::Multiply,
+            left,
+            right,
+        } => left == right,
+        _ => false,
+    }
+}
+
+/// Check if any prior guard satisfies the predicate (precondition or postcondition).
 fn guard_satisfies(guards: &[GuardPattern], precond: &Expr) -> bool {
+    if let Some(b) = eval_const_predicate(precond) {
+        return b;
+    }
     match precond {
         Expr::BinOp { op, left, right } => {
+            // Recognize statically non-negative expressions for `>= 0`.
+            if matches!(op, BinOp::GreaterOrEqual)
+                && matches!(right.as_ref(), Expr::Literal(Literal::Number(n)) if *n == 0.0)
+                && is_statically_non_negative(left)
+            {
+                return true;
+            }
             let (var, val) = match (left.as_ref(), right.as_ref()) {
                 (Expr::Ref(name), val_expr) => (name.clone(), format_expr(val_expr)),
                 _ => return false,
             };
             match op {
-                BinOp::NotEquals => {
-                    guards.iter().any(|g| matches!(g, GuardPattern::NotEqual(v, va) if *v == var && *va == val))
-                }
-                BinOp::GreaterOrEqual => {
-                    guards.iter().any(|g| {
-                        matches!(g, GuardPattern::GreaterEq(v, va) if *v == var && *va == val)
-                            || matches!(g, GuardPattern::Greater(v, va) if *v == var && *va == val)
-                    })
-                }
-                BinOp::GreaterThan => {
-                    guards.iter().any(|g| matches!(g, GuardPattern::Greater(v, va) if *v == var && *va == val))
-                }
-                BinOp::LessOrEqual => {
-                    guards.iter().any(|g| {
-                        matches!(g, GuardPattern::LessEq(v, va) if *v == var && *va == val)
-                            || matches!(g, GuardPattern::Less(v, va) if *v == var && *va == val)
-                    })
-                }
-                BinOp::LessThan => {
-                    guards.iter().any(|g| matches!(g, GuardPattern::Less(v, va) if *v == var && *va == val))
-                }
+                BinOp::Equals => guards
+                    .iter()
+                    .any(|g| matches!(g, GuardPattern::Equal(v, va) if *v == var && *va == val)),
+                BinOp::NotEquals => guards.iter().any(|g| {
+                    matches!(g, GuardPattern::NotEqual(v, va) if *v == var && *va == val)
+                        || (val == "0"
+                            && matches!(
+                                g,
+                                GuardPattern::Greater(v, va) | GuardPattern::Less(v, va)
+                                if *v == var && va == "0"
+                            ))
+                }),
+                BinOp::GreaterOrEqual => guards.iter().any(|g| {
+                    matches!(g, GuardPattern::GreaterEq(v, va) if *v == var && *va == val)
+                        || matches!(g, GuardPattern::Greater(v, va) if *v == var && *va == val)
+                        || matches!(g, GuardPattern::Equal(v, va) if *v == var && *va == val)
+                }),
+                BinOp::GreaterThan => guards
+                    .iter()
+                    .any(|g| matches!(g, GuardPattern::Greater(v, va) if *v == var && *va == val)),
+                BinOp::LessOrEqual => guards.iter().any(|g| {
+                    matches!(g, GuardPattern::LessEq(v, va) if *v == var && *va == val)
+                        || matches!(g, GuardPattern::Less(v, va) if *v == var && *va == val)
+                        || matches!(g, GuardPattern::Equal(v, va) if *v == var && *va == val)
+                }),
+                BinOp::LessThan => guards
+                    .iter()
+                    .any(|g| matches!(g, GuardPattern::Less(v, va) if *v == var && *va == val)),
                 _ => false,
             }
         }
         _ => false,
     }
+}
+
+/// Return true if `var` is referenced anywhere inside `expr`.
+fn expr_references_var(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Ref(name) => name == var,
+        Expr::Literal(_) => false,
+        Expr::Field { object, .. } | Expr::Index { object, .. } => {
+            expr_references_var(object, var)
+        }
+        Expr::Call { function, args, .. } => {
+            function == var || args.iter().any(|a| expr_references_var(a, var))
+        }
+        Expr::BinOp { left, right, .. } => {
+            expr_references_var(left, var) || expr_references_var(right, var)
+        }
+        Expr::UnaryOp { operand, .. }
+        | Expr::Ok(operand)
+        | Expr::Err(operand)
+        | Expr::Todo(operand)
+        | Expr::Panic(operand) => expr_references_var(operand, var),
+        Expr::List(items) => items.iter().any(|e| expr_references_var(e, var)),
+        Expr::Record { fields, .. } | Expr::AnonRecord { fields } => {
+            fields.iter().any(|(_, e)| expr_references_var(e, var))
+        }
+        Expr::Match { subject, arms } => {
+            subject
+                .as_deref()
+                .is_some_and(|s| expr_references_var(s, var))
+                || arms.iter().any(|a| stmts_reference_var(&a.body, var))
+        }
+        Expr::NilCoalesce { value, default } => {
+            expr_references_var(value, var) || expr_references_var(default, var)
+        }
+        Expr::With { object, updates } => {
+            expr_references_var(object, var)
+                || updates.iter().any(|(_, e)| expr_references_var(e, var))
+        }
+        Expr::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_references_var(condition, var)
+                || expr_references_var(then_expr, var)
+                || expr_references_var(else_expr, var)
+        }
+        Expr::MakeClosure { captures, .. } => {
+            captures.iter().any(|c| expr_references_var(c, var))
+        }
+    }
+}
+
+/// Return true if `var` is referenced anywhere inside `stmts`.
+fn stmts_reference_var(stmts: &[Spanned<Stmt>], var: &str) -> bool {
+    for spanned in stmts {
+        let hit = match &spanned.node {
+            Stmt::Let { value, .. }
+            | Stmt::Destructure { value, .. }
+            | Stmt::Expr(value)
+            | Stmt::Return(value)
+            | Stmt::Defer { expr: value, .. } => expr_references_var(value, var),
+            Stmt::Break(Some(value)) => expr_references_var(value, var),
+            Stmt::Break(None) | Stmt::Continue => false,
+            Stmt::Guard {
+                condition,
+                body,
+                else_body,
+                ..
+            } => {
+                expr_references_var(condition, var)
+                    || stmts_reference_var(body, var)
+                    || else_body
+                        .as_deref()
+                        .is_some_and(|eb| stmts_reference_var(eb, var))
+            }
+            Stmt::Match { subject, arms } => {
+                subject
+                    .as_ref()
+                    .is_some_and(|s| expr_references_var(s, var))
+                    || arms.iter().any(|a| stmts_reference_var(&a.body, var))
+            }
+            Stmt::ForEach {
+                collection, body, ..
+            } => expr_references_var(collection, var) || stmts_reference_var(body, var),
+            Stmt::ForRange {
+                start,
+                end,
+                step,
+                body,
+                ..
+            } => {
+                expr_references_var(start, var)
+                    || expr_references_var(end, var)
+                    || step.as_ref().is_some_and(|s| expr_references_var(s, var))
+                    || stmts_reference_var(body, var)
+            }
+            Stmt::While { condition, body } => {
+                expr_references_var(condition, var) || stmts_reference_var(body, var)
+            }
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
 }
 
 /// Format an Expr for display in diagnostics.
@@ -5265,8 +5499,6 @@ impl VerifyContext {
                 name,
                 body,
                 effect_set: Some(declared),
-                precondition: None,
-                postcondition: None,
                 return_type,
                 ..
             } = decl
@@ -5405,41 +5637,141 @@ impl VerifyContext {
         }
     }
 
-    /// Phase 3: For each function with a `req` clause, scan all call sites
-    /// across the program. For each call site, look at preceding statements
-    /// for guard patterns that imply the precondition. Emit ILO-W030 if no
-    /// matching guard is found.
-    ///
-    /// Pattern matching is intentionally simple — only structural equality
-    /// on common guard shapes:
-    ///   `=x 0 ^"..."`  implies `req x!=0`
-    ///   `>=x 0 ^"..."` implies `req x>=0`
-    ///   `>=x 0 ^"..."` implies `req x>0`
-    ///   `=x val ^"..."` implies `req x!=val`
+    /// Phase 3: Check optional `req` preconditions at call sites and `ens`
+    /// postconditions at function return sites. Emit ILO-W030 when no static
+    /// proof or preceding guard satisfies the contract.
     fn check_preconditions(&mut self, program: &Program) {
-        // Build a map of function name → precondition expression.
-        let mut preconds: HashMap<String, &Expr> = HashMap::new();
+        // Build a map of function name → (param names, precondition expression).
+        let mut preconds: HashMap<String, (Vec<String>, &Expr)> = HashMap::new();
         for decl in &program.declarations {
-            if let Decl::Function { name, precondition: Some(pc), .. } = decl {
-                preconds.insert(name.clone(), pc);
+            if let Decl::Function {
+                name,
+                params,
+                precondition: Some(pc),
+                ..
+            } = decl
+            {
+                let pnames = params.iter().map(|p| p.name.clone()).collect();
+                preconds.insert(name.clone(), (pnames, pc));
             }
-        }
-        if preconds.is_empty() {
-            return;
         }
 
+        if !preconds.is_empty() {
+            for decl in &program.declarations {
+                if let Decl::Function {
+                    name: caller_name,
+                    body,
+                    ..
+                } = decl
+                {
+                    if self.parse_failed_fns.contains_key(caller_name) {
+                        continue;
+                    }
+                    self.check_preconditions_in_stmts(caller_name, body, &preconds, &[]);
+                }
+            }
+        }
+
+        // Check `ens` postconditions against function return expressions.
         for decl in &program.declarations {
-            if let Decl::Function { name: caller_name, body, .. } = decl {
-                if self.parse_failed_fns.contains_key(caller_name) {
+            if let Decl::Function {
+                name,
+                postcondition: Some(ens),
+                body,
+                ..
+            } = decl
+            {
+                if self.parse_failed_fns.contains_key(name) {
                     continue;
                 }
-                self.check_preconditions_in_stmts(
-                    caller_name,
-                    body,
-                    &preconds,
-                    &[],
-                );
+                self.check_postconditions_in_stmts(name, body, ens, &[]);
             }
+        }
+    }
+
+    fn check_postconditions_in_stmts(
+        &mut self,
+        func: &str,
+        stmts: &[Spanned<Stmt>],
+        postcond: &Expr,
+        prior_guards: &[GuardPattern],
+    ) {
+        let mut guards: Vec<GuardPattern> = prior_guards.to_vec();
+        for (i, spanned) in stmts.iter().enumerate() {
+            let is_tail = i + 1 == stmts.len();
+            match &spanned.node {
+                Stmt::Guard {
+                    condition,
+                    negated,
+                    body: guard_body,
+                    else_body,
+                    braceless: true,
+                } => {
+                    // Braceless guard body is an early return — check its tail against `ens`.
+                    self.check_postconditions_in_stmts(func, guard_body, postcond, &guards);
+                    if let Some(eb) = else_body {
+                        self.check_postconditions_in_stmts(func, eb, postcond, &guards);
+                    }
+                    if let Some(gp) = extract_guard_pattern(condition, *negated) {
+                        guards.push(gp);
+                    }
+                }
+                Stmt::Guard {
+                    body: guard_body,
+                    else_body,
+                    ..
+                } => {
+                    self.check_postconditions_in_stmts(func, guard_body, postcond, &guards);
+                    if let Some(eb) = else_body {
+                        self.check_postconditions_in_stmts(func, eb, postcond, &guards);
+                    }
+                }
+                Stmt::Return(expr) => {
+                    self.check_postcond_expr(func, expr, spanned.span, postcond, &guards);
+                }
+                Stmt::Expr(expr) if is_tail => {
+                    self.check_postcond_expr(func, expr, spanned.span, postcond, &guards);
+                }
+                Stmt::Match { arms, .. } => {
+                    for arm in arms {
+                        self.check_postconditions_in_stmts(func, &arm.body, postcond, &guards);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_postcond_expr(
+        &mut self,
+        func: &str,
+        ret_expr: &Expr,
+        span: Span,
+        postcond: &Expr,
+        guards: &[GuardPattern],
+    ) {
+        // Error returns (`^e`) bypass postconditions on Ok results.
+        if matches!(ret_expr, Expr::Err(_)) {
+            return;
+        }
+        let inner = match ret_expr {
+            Expr::Ok(e) => e.as_ref(),
+            other => other,
+        };
+        let mut env = HashMap::new();
+        env.insert("result".to_string(), inner.clone());
+        let substituted = substitute_expr(postcond, &env);
+        if !guard_satisfies(guards, &substituted) {
+            let post_str = format_expr(postcond);
+            self.warn(
+                "ILO-W030",
+                func,
+                format!("return value may violate postcondition {post_str}"),
+                Some(format!(
+                    "ensure the returned value satisfies `ens {post_str}` (e.g. clamp/abs or guard before returning)"
+                )),
+                Some(span),
+            );
         }
     }
 
@@ -5449,100 +5781,91 @@ impl VerifyContext {
         &mut self,
         caller: &str,
         stmts: &[Spanned<Stmt>],
-        preconds: &HashMap<String, &Expr>,
+        preconds: &HashMap<String, (Vec<String>, &Expr)>,
         prior_guards: &[GuardPattern],
     ) {
         let mut guards: Vec<GuardPattern> = prior_guards.to_vec();
         for spanned in stmts {
             match &spanned.node {
-                Stmt::Guard { condition, body: guard_body, braceless: true, .. } => {
-                    // Braceless guard: `=b 0 ^"..."` — extracts a guard pattern
-                    if let Some(gp) = extract_guard_pattern(condition) {
+                Stmt::Guard {
+                    condition,
+                    negated,
+                    body: guard_body,
+                    braceless: true,
+                    ..
+                } => {
+                    // Check calls inside the early-return guard body before pushing post-guard fact.
+                    self.check_preconditions_in_stmts(caller, guard_body, preconds, &guards);
+                    if let Some(gp) = extract_guard_pattern(condition, *negated) {
                         guards.push(gp);
                     }
-                    // Also scan the guard body for calls
-                    self.check_preconditions_in_stmts(
-                        caller, guard_body, preconds, &guards,
-                    );
                 }
-                Stmt::Guard { condition: _, body: guard_body, .. } => {
-                    // Braced guard — condition is conditional, not early-return.
-                    // Doesn't establish a guard for subsequent statements.
-                    self.check_preconditions_in_stmts(
-                        caller, guard_body, preconds, &guards,
-                    );
+                Stmt::Guard {
+                    condition: _,
+                    body: guard_body,
+                    else_body,
+                    ..
+                } => {
+                    self.check_preconditions_in_stmts(caller, guard_body, preconds, &guards);
+                    if let Some(eb) = else_body {
+                        self.check_preconditions_in_stmts(caller, eb, preconds, &guards);
+                    }
                 }
                 Stmt::Let { value, .. } => {
-                    self.check_preconditions_in_expr(
-                        caller, value, spanned.span, preconds, &guards,
-                    );
+                    self.check_preconditions_in_expr(caller, value, spanned.span, preconds, &guards);
                 }
                 Stmt::Expr(expr) => {
-                    // Bare expression as statement (e.g. return value)
-                    self.check_preconditions_in_expr(
-                        caller, expr, spanned.span, preconds, &guards,
-                    );
+                    self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
                 }
                 Stmt::Return(expr) => {
-                    self.check_preconditions_in_expr(
-                        caller, expr, spanned.span, preconds, &guards,
-                    );
+                    self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
                 }
                 Stmt::Break(Some(expr)) => {
-                    self.check_preconditions_in_expr(
-                        caller, expr, spanned.span, preconds, &guards,
-                    );
+                    self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
                 }
                 Stmt::Destructure { value, .. } => {
-                    self.check_preconditions_in_expr(
-                        caller, value, spanned.span, preconds, &guards,
-                    );
+                    self.check_preconditions_in_expr(caller, value, spanned.span, preconds, &guards);
                 }
                 Stmt::Match { subject, arms, .. } => {
                     if let Some(s) = subject {
-                        self.check_preconditions_in_expr(
-                            caller, s, spanned.span, preconds, &guards,
-                        );
+                        self.check_preconditions_in_expr(caller, s, spanned.span, preconds, &guards);
                     }
                     for arm in arms {
-                        self.check_preconditions_in_stmts(
-                            caller, &arm.body, preconds, &guards,
-                        );
+                        self.check_preconditions_in_stmts(caller, &arm.body, preconds, &guards);
                     }
                 }
-                Stmt::ForEach { collection, body, .. } => {
+                Stmt::ForEach {
+                    collection, body, ..
+                } => {
                     self.check_preconditions_in_expr(
-                        caller, collection, spanned.span, preconds, &guards,
+                        caller,
+                        collection,
+                        spanned.span,
+                        preconds,
+                        &guards,
                     );
-                    self.check_preconditions_in_stmts(
-                        caller, body, preconds, &guards,
-                    );
+                    self.check_preconditions_in_stmts(caller, body, preconds, &guards);
                 }
-                Stmt::ForRange { start, end, body, .. } => {
-                    self.check_preconditions_in_expr(
-                        caller, start, spanned.span, preconds, &guards,
-                    );
-                    self.check_preconditions_in_expr(
-                        caller, end, spanned.span, preconds, &guards,
-                    );
-                    self.check_preconditions_in_stmts(
-                        caller, body, preconds, &guards,
-                    );
+                Stmt::ForRange {
+                    start, end, body, ..
+                } => {
+                    self.check_preconditions_in_expr(caller, start, spanned.span, preconds, &guards);
+                    self.check_preconditions_in_expr(caller, end, spanned.span, preconds, &guards);
+                    self.check_preconditions_in_stmts(caller, body, preconds, &guards);
                 }
-                Stmt::While { condition, body, .. } => {
+                Stmt::While { condition, body } => {
                     self.check_preconditions_in_expr(
-                        caller, condition, spanned.span, preconds, &guards,
+                        caller,
+                        condition,
+                        spanned.span,
+                        preconds,
+                        &guards,
                     );
-                    self.check_preconditions_in_stmts(
-                        caller, body, preconds, &guards,
-                    );
+                    self.check_preconditions_in_stmts(caller, body, preconds, &guards);
                 }
                 Stmt::Defer { expr, .. } => {
-                    self.check_preconditions_in_expr(
-                        caller, expr, spanned.span, preconds, &guards,
-                    );
+                    self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
                 }
-                // Stmt::Continue, Stmt::Break(None) — no expressions to check
                 _ => {}
             }
         }
@@ -5554,14 +5877,18 @@ impl VerifyContext {
         caller: &str,
         expr: &Expr,
         span: Span,
-        preconds: &HashMap<String, &Expr>,
+        preconds: &HashMap<String, (Vec<String>, &Expr)>,
         guards: &[GuardPattern],
     ) {
         match expr {
             Expr::Call { function, args, .. } => {
-                if let Some(precond) = preconds.get(function) {
-                    // Check if any prior guard satisfies this precondition
-                    if !guard_satisfies(guards, precond) {
+                if let Some((param_names, precond)) = preconds.get(function) {
+                    let mut subst = HashMap::new();
+                    for (pname, arg) in param_names.iter().zip(args.iter()) {
+                        subst.insert(pname.clone(), arg.clone());
+                    }
+                    let effective = substitute_expr(precond, &subst);
+                    if !guard_satisfies(guards, &effective) {
                         let precond_str = format_expr(precond);
                         self.warn(
                             "ILO-W030",
@@ -5570,13 +5897,12 @@ impl VerifyContext {
                                 "call to '{function}' may violate precondition {precond_str} — add a guard"
                             ),
                             Some(format!(
-                                "guard before the call: negate the condition (e.g. for req b!=0, add `=b 0 ^\"...\"` before the call) or wrap in a match on R"
+                                "guard before the call: negate the condition (e.g. for req b!=0, add `=b 0 ^\"...\"` before the call) or pass a statically valid literal"
                             )),
                             Some(span),
                         );
                     }
                 }
-                // Recursively check args
                 for arg in args {
                     self.check_preconditions_in_expr(caller, arg, span, preconds, guards);
                 }
@@ -5590,6 +5916,20 @@ impl VerifyContext {
             }
             Expr::Ok(e) | Expr::Err(e) => {
                 self.check_preconditions_in_expr(caller, e, span, preconds, guards);
+            }
+            Expr::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.check_preconditions_in_expr(caller, condition, span, preconds, guards);
+                self.check_preconditions_in_expr(caller, then_expr, span, preconds, guards);
+                self.check_preconditions_in_expr(caller, else_expr, span, preconds, guards);
+            }
+            Expr::List(items) => {
+                for item in items {
+                    self.check_preconditions_in_expr(caller, item, span, preconds, guards);
+                }
             }
             _ => {}
         }
@@ -5834,7 +6174,55 @@ impl VerifyContext {
                     );
                 }
             }
+            // Track whether a `Stmt::Let` name was already present in an outer
+            // scope before verifying this statement (so rebinding an outer var
+            // inside a loop/guard block doesn't trigger a false ILO-W060).
+            let let_was_outer = match &spanned.node {
+                Stmt::Let { name, .. } if name != "_" && scope.len() > 1 => scope[..scope.len() - 1]
+                    .iter()
+                    .any(|f| f.contains_key(name)),
+                _ => false,
+            };
             last_ty = self.verify_stmt(func, scope, &spanned.node, spanned.span);
+            // ILO-W060: compile-time unhandled `R` (Result) error check.
+            // (a) A bare `Stmt::Expr` of type `R ok err` at a discarded position
+            //     (non-tail or inside a loop body) silently drops errors.
+            if (!is_tail || self.in_loop)
+                && matches!(spanned.node, Stmt::Expr(_))
+                && matches!(last_ty, Ty::Result(_, _))
+            {
+                self.warn(
+                    "ILO-W060",
+                    func,
+                    format!(
+                        "unhandled Result error: expression of type `{last_ty}` is discarded"
+                    ),
+                    Some(
+                        "handle the Result with `?r{~v:v; ^e:...}`, propagate with `!` / `>>`, or use `default-on-err`".to_string(),
+                    ),
+                    Some(spanned.span),
+                );
+            }
+            // (b) A `Stmt::Let` binding a new local variable of type `R ok err`
+            //     that is never referenced/handled in any subsequent statement.
+            if let Stmt::Let { name, .. } = &spanned.node
+                && name != "_"
+                && !let_was_outer
+                && let Some(bound_ty @ Ty::Result(_, _)) = scope_lookup(scope, name).cloned()
+                && !stmts_reference_var(&stmts[i + 1..], name)
+            {
+                self.warn(
+                    "ILO-W060",
+                    func,
+                    format!(
+                        "unhandled Result error: binding `{name}` of type `{bound_ty}` is never handled or returned"
+                    ),
+                    Some(format!(
+                        "handle `{name}` with `?{name}{{~v:v; ^e:...}}`, unwrap with `{name}!`, pass to `default-on-err {name} ...`, or return it"
+                    )),
+                    Some(spanned.span),
+                );
+            }
             if matches!(spanned.node, Stmt::Return(_) | Stmt::Break(_)) && i + 1 < stmts.len() {
                 let first_unreachable = stmts[i + 1].span;
                 let last_unreachable = stmts.last().unwrap().span;
@@ -5879,6 +6267,17 @@ impl VerifyContext {
                         Some(format!(
                             "loop iterators are reset by the engine each iteration. Use an accumulator pattern (`acc=0; @{name} ...{{acc=+acc {name}}}`) or `fold` if you want carryover across iterations."
                         )),
+                        Some(span),
+                    );
+                }
+                if name == "_" && matches!(ty, Ty::Result(_, _)) {
+                    self.warn(
+                        "ILO-W060",
+                        func,
+                        format!("unhandled Result error: `{ty}` assigned to `_` is discarded"),
+                        Some(
+                            "handle the Result with `?r{~v:v; ^e:...}`, propagate with `!` / `>>`, or use `default-on-err`".to_string(),
+                        ),
                         Some(span),
                     );
                 }

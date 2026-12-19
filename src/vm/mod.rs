@@ -9305,6 +9305,7 @@ impl<'a> VM<'a> {
             ACTIVE_AST_PROGRAM.with(|r| r.set(ast.as_ref() as *const Program));
         }
         let _ast_guard = ActiveAstProgramGuard::new(prev_ast_program);
+        let _caps_guard = crate::caps::enter_active_caps(self.caps.clone());
         // SAFETY: execute() is only called from call() after setup_call() has pushed
         // a frame, so frames is non-empty.
         let frame = unsafe { self.frames.last().unwrap_unchecked() };
@@ -9347,6 +9348,7 @@ impl<'a> VM<'a> {
             // SAFETY: ip < code.len() was verified by the bounds check above.
             let inst = unsafe { *code.get_unchecked(ip) };
             ip += 1;
+            crate::runtime_guard::record_step();
             let op = (inst >> 24) as u8;
 
             // Macro for register access in hot paths.
@@ -11052,9 +11054,13 @@ impl<'a> VM<'a> {
                             for i in 0..n_args {
                                 value_args.push(reg!(base + a as usize + 1 + i).to_value());
                             }
-                            let tree_result =
-                                crate::interpreter::run(ast, Some(callee_name), value_args)
-                                    .map_err(|e| VmError::Runtime(e.message))?;
+                            let tree_result = crate::interpreter::run_with_caps(
+                                ast,
+                                Some(callee_name),
+                                value_args,
+                                self.caps.clone(),
+                            )
+                            .map_err(|e| VmError::Runtime(e.message))?;
                             let nan_result = NanVal::from_value(&tree_result);
                             reg_set!(base + a as usize, nan_result);
                             continue;
@@ -12926,6 +12932,9 @@ impl<'a> VM<'a> {
                             _ => unreachable!(),
                         }
                     };
+                    if let Err(msg) = self.caps.check_read(&path) {
+                        vm_err!(VmError::Runtime(msg));
+                    }
                     match std::fs::read_to_string(&path) {
                         Ok(content) => {
                             let mut items: Vec<NanVal> = Vec::new();

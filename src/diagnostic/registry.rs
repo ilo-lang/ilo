@@ -130,6 +130,7 @@ pub static NAMESPACE_RANGES: &[(char, u16, u16)] = &[
     ('T', 400, 499), // Types, canonical
     ('R', 1, 99),    // Runtime, historical (R001-R026)
     ('R', 600, 699), // Runtime, canonical
+    ('R', 700, 799), // Runtime, receipts & attestation
     ('W', 1, 99),    // Warnings (W001 retired but documented)
     // Reserved namespaces — new codes land here from now on.
     ('N', 200, 299), // Names / resolution
@@ -1985,6 +1986,41 @@ ilo --max-output-bytes 0 main.ilo              -- disable the cap
 "#,
     },
     ErrorEntry {
+        code: "ILO-R018",
+        phase: Phase::Runtime,
+        short: "execution step budget exceeded",
+        long: r#"## ILO-R018: execution step budget exceeded
+
+Program execution exceeded the deterministic step budget configured by
+`--max-steps <n>`. Every VM instruction and interpreter statement step
+charges against the cap; when exceeded, ilo aborts fail-closed with
+exit code 1.
+
+**Fixes**
+
+- Fix the loop increment, recursion base case, or algorithm complexity.
+- Raise the cap with `--max-steps <n>` (or omit `--max-steps` / pass `0`
+  to disable).
+"#,
+    },
+    ErrorEntry {
+        code: "ILO-R019",
+        phase: Phase::Runtime,
+        short: "runtime capability denied by sandbox policy",
+        long: r#"## ILO-R019: runtime capability denied by sandbox policy
+
+A side-effectful builtin (filesystem, environment variable, HTTP/network,
+process execution, or stdin I/O) was blocked because the active `--sandbox`
+or `--allow-*` capability policy did not grant permission for that target.
+
+**Fixes**
+
+- Grant the minimum required capability on the CLI, e.g.
+  `--sandbox --allow-fs=/tmp` or `--sandbox --allow-env=HOME`.
+- Or remove the disallowed side-effectful call.
+"#,
+    },
+    ErrorEntry {
         code: "ILO-R026",
         phase: Phase::Runtime,
         short: "panic-unwrap on Err / nil",
@@ -2268,6 +2304,43 @@ optional but recommended for functions with non-trivial logic.
 
     add a:n b:n>n;+a b
     test add { ok add 2 3 5; ok add 0 0 0 }
+"#,
+    },
+    ErrorEntry {
+        code: "ILO-W051",
+        phase: Phase::Verify,
+        short: "undeclared effect sigil on function signature",
+        long: r#"## ILO-W051: undeclared effect sigil on function signature
+
+A function body performs a side-effectful operation (HTTP, filesystem, I/O,
+network/process, ML, time, or randomness) without declaring the corresponding
+effect sigil (`/http`, `/fs`, `/io`, `/net`, `/ml`, `/time`, `/rand`) on its
+signature. Under `--strict`, this warning is promoted to a hard error.
+
+**Fix:**
+
+Add the required effect sigil(s) after the return type:
+
+    read-cfg p:t>R t t /fs; rd p
+"#,
+    },
+    ErrorEntry {
+        code: "ILO-W060",
+        phase: Phase::Verify,
+        short: "unhandled Result (R) error value",
+        long: r#"## ILO-W060: unhandled Result (R) error value
+
+An expression of type `R ok err` was evaluated and discarded, or bound to a
+local variable that is never handled or returned. Ignoring a `Result` silently
+swallows I/O, parse, or network failures. Under `--strict`, this warning is
+promoted to a hard error.
+
+**Fixes:**
+
+- Match explicitly on both arms: `?r{~v:v; ^e:fallback}`
+- Propagate to an `R`-returning caller: `v = call!` or `expr >> next`
+- Supply a fallback default: `v = default-on-err (call ...) fallback`
+- Or return the `R` value from a function whose return type is `R ok err`.
 "#,
     },
 ];

@@ -74,6 +74,12 @@ pub struct Global {
     /// transcript with garbage.
     #[arg(long = "max-output-bytes", global = true)]
     pub max_output_bytes: Option<u64>,
+
+    /// Deterministic execution step budget for `ilo run` / `ilo check` shadow tests.
+    /// Set to 0 (or omit) to disable. Exceeding the step cap aborts fail-closed
+    /// with `ILO-R018`.
+    #[arg(long = "max-steps", global = true)]
+    pub max_steps: Option<u64>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -225,29 +231,100 @@ pub struct RunArgs {
     #[arg(long = "mcp")]
     pub mcp_path: Option<String>,
 
-    /// Allow network access. Comma-separated host list, or `*` for all.
-    /// Omitting this flag leaves behaviour unchanged (permissive).
-    /// Passing the flag with an empty value (`--allow-net=`) blocks all net.
-    #[arg(long = "allow-net", value_name = "HOSTS")]
+    /// Treat static verification warnings (ILO-W030 req/ens, ILO-W051 undeclared
+    /// effect sigils, ILO-W060 unhandled Result, ILO-T032/T033) as blocking errors
+    /// before execution.
+    #[arg(long)]
+    pub strict: bool,
+
+    /// Fail-closed capability sandbox: deny all side effects (fs, env, http/net,
+    /// run, stdin io) unless explicitly granted via `--allow-*`.
+    #[arg(long)]
+    pub sandbox: bool,
+
+    /// Allow HTTP access. Pass bare (`--allow-http`) for `*`, `--allow-http=host1,host2`
+    /// for specific hosts, or `--allow-http=` to deny all.
+    #[arg(
+        long = "allow-http",
+        value_name = "HOSTS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_http: Option<String>,
+
+    /// Allow filesystem read + write access. Pass bare (`--allow-fs`) for `*`,
+    /// `--allow-fs=/tmp,/data` for path prefixes, or `--allow-fs=` to deny all.
+    #[arg(
+        long = "allow-fs",
+        value_name = "PATHS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_fs: Option<String>,
+
+    /// Allow network access. Comma-separated host list, bare (`--allow-net`) for `*`,
+    /// or `--allow-net=` to block all net.
+    #[arg(
+        long = "allow-net",
+        value_name = "HOSTS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
     pub allow_net: Option<String>,
 
+    /// Allow interactive/stdin I/O (`rdin`, `rdinl`, `for-line`). Bare (`--allow-io`)
+    /// grants `*`; `--allow-io=` denies all.
+    #[arg(
+        long = "allow-io",
+        value_name = "TARGETS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_io: Option<String>,
+
     /// Allow file reads. Comma-separated path prefix list, or `*` for all.
-    #[arg(long = "allow-read", value_name = "PATHS")]
+    #[arg(
+        long = "allow-read",
+        value_name = "PATHS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
     pub allow_read: Option<String>,
 
     /// Allow file writes. Comma-separated path prefix list, or `*` for all.
-    #[arg(long = "allow-write", value_name = "PATHS")]
+    #[arg(
+        long = "allow-write",
+        value_name = "PATHS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
     pub allow_write: Option<String>,
 
     /// Allow process execution. Comma-separated command list, or `*` for all.
-    #[arg(long = "allow-run", value_name = "CMDS")]
+    #[arg(
+        long = "allow-run",
+        value_name = "CMDS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
     pub allow_run: Option<String>,
 
     /// Allow environment variable access. Comma-separated variable name list,
-    /// or `*` for all. Omitting leaves behaviour unchanged (permissive).
-    /// `--allow-env=` (empty value) blocks all env reads. `--allow-env=PATH,HOME`
-    /// permits only those variables. `env-all` requires `*` in the allowlist.
-    #[arg(long = "allow-env", value_name = "VARS")]
+    /// bare (`--allow-env`) for `*`, or `--allow-env=` to block all env reads.
+    #[arg(
+        long = "allow-env",
+        value_name = "VARS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
     pub allow_env: Option<String>,
 
     /// Remaining positional args: optional function name + call arguments.
@@ -469,6 +546,91 @@ pub struct CheckArgs {
     /// errors a function may raise and for writing `^variant|...` annotations.
     #[arg(long)]
     pub show_effects: bool,
+
+    /// Fail-closed capability sandbox during shadow-test evaluation (and
+    /// recorded in receipt policy digest).
+    #[arg(long)]
+    pub sandbox: bool,
+
+    /// Allow HTTP access during shadow-test evaluation.
+    #[arg(
+        long = "allow-http",
+        value_name = "HOSTS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_http: Option<String>,
+
+    /// Allow filesystem read + write access during shadow-test evaluation.
+    #[arg(
+        long = "allow-fs",
+        value_name = "PATHS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_fs: Option<String>,
+
+    /// Allow network access during shadow-test evaluation.
+    #[arg(
+        long = "allow-net",
+        value_name = "HOSTS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_net: Option<String>,
+
+    /// Allow stdin I/O during shadow-test evaluation.
+    #[arg(
+        long = "allow-io",
+        value_name = "TARGETS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_io: Option<String>,
+
+    /// Allow file reads during shadow-test evaluation.
+    #[arg(
+        long = "allow-read",
+        value_name = "PATHS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_read: Option<String>,
+
+    /// Allow file writes during shadow-test evaluation.
+    #[arg(
+        long = "allow-write",
+        value_name = "PATHS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_write: Option<String>,
+
+    /// Allow process execution during shadow-test evaluation.
+    #[arg(
+        long = "allow-run",
+        value_name = "CMDS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_run: Option<String>,
+
+    /// Allow environment variable reads during shadow-test evaluation.
+    #[arg(
+        long = "allow-env",
+        value_name = "VARS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "*"
+    )]
+    pub allow_env: Option<String>,
 }
 
 // ── Test ───────────────────────────────────────────────────────────────────────
@@ -1145,7 +1307,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -1170,6 +1337,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // In test environment stderr is typically not a TTY → should return Json.
         // We can't reliably test the TTY branch, but we can test that explicit_json
@@ -1196,6 +1364,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         assert!(g.explicit_json());
         assert_eq!(g.output_mode(), OutputMode::Json);
@@ -1212,6 +1381,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         assert!(!g.explicit_json());
         assert_eq!(g.output_mode(), OutputMode::Text);
@@ -1228,6 +1398,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         assert!(!g.explicit_json());
         assert_eq!(g.output_mode(), OutputMode::Ansi);

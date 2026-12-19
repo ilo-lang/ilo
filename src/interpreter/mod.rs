@@ -794,7 +794,7 @@ pub fn run_with_caps(
 /// dispatcher tolerates an empty Env for this subset because none of these
 /// builtins look up user bindings or invoke other functions.
 pub fn call_builtin_for_bridge(name: &str, args: Vec<Value>) -> Result<Value> {
-    let mut env = Env::new();
+    let mut env = Env::with_caps(crate::caps::active_caps());
     call_function(&mut env, name, args)
 }
 
@@ -813,7 +813,7 @@ pub fn call_builtin_for_bridge_with_program(
     args: Vec<Value>,
     program: &Program,
 ) -> Result<Value> {
-    let mut env = Env::new();
+    let mut env = Env::with_caps(crate::caps::active_caps());
     for decl in &program.declarations {
         match decl {
             Decl::Function { name, .. } | Decl::Tool { name, .. } => {
@@ -875,6 +875,7 @@ fn run_with_env(
     args: Vec<Value>,
     mut env: Env,
 ) -> Result<Value> {
+    let _caps_guard = crate::caps::enter_active_caps(env.caps.clone());
     // Register all functions, tools, and sum type variant constructors
     for decl in &program.declarations {
         match decl {
@@ -8225,9 +8226,15 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
     // Both are 0-arg and return Err on I/O failure. On WASM targets stdin is
     // not available; we return Err immediately so callers can branch safely.
     if builtin == Some(Builtin::Rdin) && args.is_empty() {
+        if let Err(msg) = env.caps.check_io("stdin") {
+            return Ok(Value::Err(Box::new(Value::Text(Arc::new(msg)))));
+        }
         return rdin_impl();
     }
     if builtin == Some(Builtin::Rdinl) && args.is_empty() {
+        if let Err(msg) = env.caps.check_io("stdin") {
+            return Ok(Value::Err(Box::new(Value::Text(Arc::new(msg)))));
+        }
         return rdinl_impl();
     }
     // for-line stdin > LazyStdinLines — lazy line iterator over stdin.
@@ -8236,6 +8243,9 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
     // passed directly to `@binding (for-line stdin) {...}` foreach.
     // On WASM stdin is unavailable; returns Err immediately.
     if builtin == Some(Builtin::ForLine) && args.len() == 1 {
+        if let Err(msg) = env.caps.check_io("stdin") {
+            return Err(RuntimeError::new("ILO-R019", msg));
+        }
         return for_line_impl(&args[0]);
     }
     if builtin == Some(Builtin::Wr) && (args.len() == 2 || args.len() == 3) {
@@ -8561,6 +8571,9 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 ));
             }
         };
+        if let Err(msg) = env.caps.check_env(&name) {
+            return Err(RuntimeError::new("ILO-R019", msg));
+        }
         let val = std::env::var(&name).unwrap_or(default);
         return Ok(Value::Text(Arc::new(val)));
     }
@@ -8600,6 +8613,13 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 write,
                 run,
                 ..
+            }
+            | crate::caps::Caps::Sandbox {
+                net,
+                read,
+                write,
+                run,
+                ..
             } => {
                 let cap_allowed = |p: &crate::caps::Policy| {
                     matches!(p, crate::caps::Policy::All)
@@ -8628,6 +8648,13 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
         let (_net, read, write, run) = match env.caps.as_ref() {
             crate::caps::Caps::Permissive => (true, true, true, true),
             crate::caps::Caps::Restricted {
+                net,
+                read,
+                write,
+                run,
+                ..
+            }
+            | crate::caps::Caps::Sandbox {
                 net,
                 read,
                 write,
@@ -10594,6 +10621,7 @@ fn run_block_defers(env: &mut Env, saved_len: usize, is_error: bool) {
 }
 
 fn eval_stmt(env: &mut Env, stmt: &Stmt, is_tail: bool) -> Result<Option<BodyResult>> {
+    crate::runtime_guard::record_step();
     match stmt {
         Stmt::Let { name, value } => {
             // Peephole: `m = mset m k v` self-rebind. Drop env's binding to Nil

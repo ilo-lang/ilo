@@ -37,21 +37,98 @@ pub enum Policy {
     List(Vec<String>),
 }
 
-/// Per-process capability set derived from `--allow-*` CLI flags.
-#[derive(Debug, Clone, Default)]
+/// Per-process capability set derived from `--sandbox` and `--allow-*` CLI flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Caps {
-    /// No `--allow-*` flags were passed; all IO is permitted (legacy behaviour).
+    /// No `--sandbox` or `--allow-*` flags were passed; all IO is permitted (legacy behaviour).
     #[default]
     Permissive,
-    /// At least one `--allow-*` flag was passed; enforce the sub-policies.
+    /// Legacy per-dimension restriction (kept for programmatic / test compatibility).
     Restricted {
         net: Policy,
         read: Policy,
         write: Policy,
         run: Policy,
-        /// Controls access to environment variables via `env` / `env-all`.
+        /// Controls access to environment variables via `env` / `env-or` / `env-all`.
         env: Policy,
     },
+    /// Fail-closed capability sandbox (`--sandbox` or any `--allow-*` CLI flag).
+    /// Every capability dimension starts at deny-all (`Policy::List(vec![])`) and
+    /// only explicitly declared allowlists are permitted.
+    Sandbox {
+        net: Policy,
+        read: Policy,
+        write: Policy,
+        run: Policy,
+        env: Policy,
+        io: Policy,
+    },
+}
+
+// ── Thread-local active capability policy (propagates into VM/JIT tree-bridge) ──
+
+std::thread_local! {
+    static ACTIVE_CAPS: std::cell::RefCell<std::sync::Arc<Caps>> =
+        std::cell::RefCell::new(std::sync::Arc::new(Caps::Permissive));
+}
+
+/// RAII guard restoring the previous thread-local capability set on drop.
+pub struct ActiveCapsGuard {
+    prev: std::sync::Arc<Caps>,
+}
+
+impl Drop for ActiveCapsGuard {
+    fn drop(&mut self) {
+        ACTIVE_CAPS.with(|cell| {
+            *cell.borrow_mut() = self.prev.clone();
+        });
+    }
+}
+
+/// Install `caps` as the active capability set on the current thread until the
+/// returned guard is dropped. Ensures VM/JIT tree-bridge builtin calls inherit
+/// the caller's active sandbox policy with zero bypass gaps.
+pub fn enter_active_caps(caps: std::sync::Arc<Caps>) -> ActiveCapsGuard {
+    let prev = ACTIVE_CAPS.with(|cell| {
+        let mut r = cell.borrow_mut();
+        let old = r.clone();
+        *r = caps;
+        old
+    });
+    ActiveCapsGuard { prev }
+}
+
+/// Return the currently active thread-local capability policy.
+pub fn active_caps() -> std::sync::Arc<Caps> {
+    ACTIVE_CAPS.with(|cell| cell.borrow().clone())
+}
+
+fn merge_policies(a: Option<Policy>, b: Option<Policy>) -> Policy {
+    match (a, b) {
+        (None, None) => Policy::List(vec![]),
+        (Some(p), None) | (None, Some(p)) => p,
+        (Some(Policy::All), _) | (_, Some(Policy::All)) => Policy::All,
+        (Some(Policy::List(mut xs)), Some(Policy::List(ys))) => {
+            for y in ys {
+                if !xs.contains(&y) {
+                    xs.push(y);
+                }
+            }
+            Policy::List(xs)
+        }
+    }
+}
+
+fn policy_to_json(p: &Policy) -> serde_json::Value {
+    match p {
+        Policy::All => serde_json::Value::String("*".to_string()),
+        Policy::List(items) => {
+            let mut sorted = items.clone();
+            sorted.sort();
+            sorted.dedup();
+            serde_json::json!(sorted)
+        }
+    }
 }
 
 impl Caps {
@@ -77,13 +154,113 @@ impl Caps {
         Policy::List(items)
     }
 
+    /// Build a fail-closed capability policy from CLI `--sandbox` and `--allow-*` flags.
+    ///
+    /// - If `sandbox == false` and NO `--allow-*` flag is passed, returns `Caps::Permissive`
+    ///   (legacy unrestricted default).
+    /// - As soon as `sandbox == true` OR ANY `--allow-*` flag is passed, switches to
+    ///   fail-closed `Caps::Sandbox`: every unmentioned dimension defaults to deny-all
+    ///   (`Policy::List(vec![])`), and only explicitly declared capabilities are permitted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cli_flags(
+        sandbox: bool,
+        allow_http: Option<&str>,
+        allow_fs: Option<&str>,
+        allow_net: Option<&str>,
+        allow_io: Option<&str>,
+        allow_env: Option<&str>,
+        allow_read: Option<&str>,
+        allow_write: Option<&str>,
+        allow_run: Option<&str>,
+    ) -> std::sync::Arc<Self> {
+        let any = sandbox
+            || allow_http.is_some()
+            || allow_fs.is_some()
+            || allow_net.is_some()
+            || allow_io.is_some()
+            || allow_env.is_some()
+            || allow_read.is_some()
+            || allow_write.is_some()
+            || allow_run.is_some();
+        if !any {
+            return std::sync::Arc::new(Caps::Permissive);
+        }
+        let fs_pol = allow_fs.map(Caps::parse_allow);
+        let net = merge_policies(
+            allow_net.map(Caps::parse_allow),
+            allow_http.map(Caps::parse_allow),
+        );
+        let read = merge_policies(fs_pol.clone(), allow_read.map(Caps::parse_allow));
+        let write = merge_policies(fs_pol, allow_write.map(Caps::parse_allow));
+        let run = allow_run
+            .map(Caps::parse_allow)
+            .unwrap_or_else(|| Policy::List(vec![]));
+        let env = allow_env
+            .map(Caps::parse_allow)
+            .unwrap_or_else(|| Policy::List(vec![]));
+        let io = allow_io
+            .map(Caps::parse_allow)
+            .unwrap_or_else(|| Policy::List(vec![]));
+        std::sync::Arc::new(Caps::Sandbox {
+            net,
+            read,
+            write,
+            run,
+            env,
+            io,
+        })
+    }
+
+    /// True if any restriction/sandbox policy is active.
+    pub fn is_restricted(&self) -> bool {
+        !matches!(self, Caps::Permissive)
+    }
+
+    /// Canonical JSON summary of this capability policy (used for receipt `policy_digest`).
+    pub fn policy_json(&self) -> serde_json::Value {
+        match self {
+            Caps::Permissive => serde_json::json!({ "mode": "permissive" }),
+            Caps::Restricted {
+                net,
+                read,
+                write,
+                run,
+                env,
+            } => serde_json::json!({
+                "mode": "restricted",
+                "env": policy_to_json(env),
+                "net": policy_to_json(net),
+                "read": policy_to_json(read),
+                "run": policy_to_json(run),
+                "write": policy_to_json(write),
+            }),
+            Caps::Sandbox {
+                net,
+                read,
+                write,
+                run,
+                env,
+                io,
+            } => serde_json::json!({
+                "mode": "sandbox",
+                "env": policy_to_json(env),
+                "io": policy_to_json(io),
+                "net": policy_to_json(net),
+                "read": policy_to_json(read),
+                "run": policy_to_json(run),
+                "write": policy_to_json(write),
+            }),
+        }
+    }
+
     // ── Check helpers ─────────────────────────────────────────────────────────
 
-    /// Returns `Ok(())` if a network request to `url` is allowed, or an
+    /// Returns `Ok(())` if a network/HTTP request to `url` is allowed, or an
     /// `Err` with a human-readable policy message.
     pub fn check_net(&self, url: &str) -> Result<(), String> {
-        let Caps::Restricted { net, .. } = self else {
-            return Ok(());
+        let net = match self {
+            Caps::Permissive => return Ok(()),
+            Caps::Restricted { net, .. } | Caps::Sandbox { net, .. } => net,
         };
         match net {
             Policy::All => Ok(()),
@@ -93,7 +270,7 @@ impl Caps {
                     Ok(())
                 } else {
                     Err(format!(
-                        "ILO-CAP-001 blocked by --allow-net policy: host={host} is not in the allowlist"
+                        "ILO-CAP-001 blocked by --allow-net/--allow-http policy: host={host} is not in the allowlist"
                     ))
                 }
             }
@@ -102,8 +279,9 @@ impl Caps {
 
     /// Returns `Ok(())` if reading `path` is allowed.
     pub fn check_read(&self, path: &str) -> Result<(), String> {
-        let Caps::Restricted { read, .. } = self else {
-            return Ok(());
+        let read = match self {
+            Caps::Permissive => return Ok(()),
+            Caps::Restricted { read, .. } | Caps::Sandbox { read, .. } => read,
         };
         match read {
             Policy::All => Ok(()),
@@ -112,7 +290,7 @@ impl Caps {
                     Ok(())
                 } else {
                     Err(format!(
-                        "ILO-CAP-001 blocked by --allow-read policy: path={path} is not in the allowlist"
+                        "ILO-CAP-001 blocked by --allow-read/--allow-fs policy: path={path} is not in the allowlist"
                     ))
                 }
             }
@@ -121,8 +299,9 @@ impl Caps {
 
     /// Returns `Ok(())` if writing `path` is allowed.
     pub fn check_write(&self, path: &str) -> Result<(), String> {
-        let Caps::Restricted { write, .. } = self else {
-            return Ok(());
+        let write = match self {
+            Caps::Permissive => return Ok(()),
+            Caps::Restricted { write, .. } | Caps::Sandbox { write, .. } => write,
         };
         match write {
             Policy::All => Ok(()),
@@ -131,7 +310,7 @@ impl Caps {
                     Ok(())
                 } else {
                     Err(format!(
-                        "ILO-CAP-001 blocked by --allow-write policy: path={path} is not in the allowlist"
+                        "ILO-CAP-001 blocked by --allow-write/--allow-fs policy: path={path} is not in the allowlist"
                     ))
                 }
             }
@@ -140,8 +319,9 @@ impl Caps {
 
     /// Returns `Ok(())` if executing `cmd` is allowed.
     pub fn check_run(&self, cmd: &str) -> Result<(), String> {
-        let Caps::Restricted { run, .. } = self else {
-            return Ok(());
+        let run = match self {
+            Caps::Permissive => return Ok(()),
+            Caps::Restricted { run, .. } | Caps::Sandbox { run, .. } => run,
         };
         match run {
             Policy::All => Ok(()),
@@ -164,8 +344,9 @@ impl Caps {
     /// For `env-all` (no specific name), pass `"*"` — the list policy blocks
     /// the bulk snapshot unless the allowlist explicitly contains `"*"`.
     pub fn check_env(&self, name: &str) -> Result<(), String> {
-        let Caps::Restricted { env, .. } = self else {
-            return Ok(());
+        let env = match self {
+            Caps::Permissive => return Ok(()),
+            Caps::Restricted { env, .. } | Caps::Sandbox { env, .. } => env,
         };
         match env {
             Policy::All => Ok(()),
@@ -175,6 +356,26 @@ impl Caps {
                 } else {
                     Err(format!(
                         "ILO-CAP-001 blocked by --allow-env policy: var={name} is not in the allowlist"
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Returns `Ok(())` if interactive/stdin I/O (`target`, e.g. `"stdin"`) is allowed.
+    pub fn check_io(&self, target: &str) -> Result<(), String> {
+        let io = match self {
+            Caps::Permissive | Caps::Restricted { .. } => return Ok(()),
+            Caps::Sandbox { io, .. } => io,
+        };
+        match io {
+            Policy::All => Ok(()),
+            Policy::List(allowed) => {
+                if allowed.iter().any(|t| t == target || t == "*") {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "ILO-CAP-001 blocked by --allow-io policy: target={target} is not in the allowlist"
                     ))
                 }
             }

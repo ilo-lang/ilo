@@ -1105,10 +1105,14 @@ impl Builtin {
             | Builtin::Put | Builtin::Pat => Some(Effect::Http),
             // Filesystem builtins
             Builtin::Rd | Builtin::RdJson | Builtin::Rdl | Builtin::Rdjl | Builtin::Rdb
-            | Builtin::Wr | Builtin::Wrl | Builtin::Ls | Builtin::Walk | Builtin::Glob
-            | Builtin::Isfile | Builtin::Isdir => Some(Effect::Fs),
+            | Builtin::Wr | Builtin::Wra | Builtin::Wro | Builtin::Wrl
+            | Builtin::Ls | Builtin::Walk | Builtin::Glob
+            | Builtin::Fsize | Builtin::Mtime | Builtin::Isfile | Builtin::Isdir => {
+                Some(Effect::Fs)
+            }
             // Console / env I/O
-            Builtin::Prnt | Builtin::Env | Builtin::EnvOr | Builtin::EnvAll => Some(Effect::Io),
+            Builtin::Prnt | Builtin::Env | Builtin::EnvOr | Builtin::EnvAll
+            | Builtin::Rdin | Builtin::Rdinl | Builtin::ForLine => Some(Effect::Io),
             // Time builtins
             Builtin::Now | Builtin::NowMs | Builtin::Sleep => Some(Effect::Time),
             // Random builtins

@@ -47,6 +47,8 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 100 * 1024 * 1024;
 static MAX_RUNTIME_MS: AtomicU64 = AtomicU64::new(0);
 static MAX_OUTPUT_BYTES: AtomicU64 = AtomicU64::new(0);
 static OUTPUT_BYTES_USED: AtomicU64 = AtomicU64::new(0);
+static MAX_STEPS: AtomicU64 = AtomicU64::new(0);
+static STEPS_USED: AtomicU64 = AtomicU64::new(0);
 static OUTPUT_MODE: AtomicUsize = AtomicUsize::new(0); // 0 ansi/text, 1 json
 static ABORTED: AtomicBool = AtomicBool::new(false);
 
@@ -104,6 +106,37 @@ pub fn install(max_runtime: Duration, max_output_bytes: u64, mode: AbortMode) {
                 }
             })
             .expect("spawn watchdog thread");
+    }
+}
+
+/// Configure a deterministic execution step budget (`--max-steps <n>`).
+/// Passing `0` disables the step budget. Resets the current step counter.
+pub fn set_max_steps(max_steps: u64) {
+    MAX_STEPS.store(max_steps, Ordering::Relaxed);
+    STEPS_USED.store(0, Ordering::Relaxed);
+}
+
+/// Return the currently configured `--max-steps` cap (0 = unlimited).
+pub fn max_steps() -> u64 {
+    MAX_STEPS.load(Ordering::Relaxed)
+}
+
+/// Record a single VM instruction / interpreter statement step.
+/// Aborts fail-closed with `ILO-R018` once the configured `--max-steps`
+/// budget is exceeded. Single relaxed atomic load when disabled.
+#[inline]
+pub fn record_step() {
+    let cap = MAX_STEPS.load(Ordering::Relaxed);
+    if cap == 0 {
+        return;
+    }
+    let used = STEPS_USED.fetch_add(1, Ordering::Relaxed) + 1;
+    if used > cap {
+        abort_with(
+            "ILO-R018",
+            &format!("execution step budget exceeded {cap} steps (--max-steps {cap})"),
+            "an infinite loop or deep recursion is the most common cause - verify loop termination or raise the cap with `--max-steps N`.",
+        );
     }
 }
 

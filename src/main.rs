@@ -4,7 +4,7 @@
 mod cli;
 
 use ilo::ast;
-use ilo::caps::{Caps, Policy};
+use ilo::caps::Caps;
 use ilo::codegen;
 use ilo::diagnostic::{self, Severity};
 use ilo::graph;
@@ -4147,6 +4147,9 @@ fn install_runtime_guard(global: &cli::Global, mode: OutputMode) {
         ilo::runtime_guard::AbortMode::Text
     };
     ilo::runtime_guard::install(std::time::Duration::from_secs(secs), bytes, abort_mode);
+    if let Some(steps) = global.max_steps {
+        ilo::runtime_guard::set_max_steps(steps);
+    }
 }
 
 fn main() {
@@ -4191,6 +4194,35 @@ fn main() {
                 Ok(n) if n >= 1 => parser::set_max_ast_depth_override(n),
                 _ => {
                     eprintln!("error: --max-ast-depth requires a positive integer, got '{rest}'");
+                    std::process::exit(1);
+                }
+            }
+            raw_args.remove(i);
+            continue;
+        }
+        if raw_args[i] == "--max-steps" {
+            if i + 1 >= raw_args.len() {
+                eprintln!("error: --max-steps requires a value");
+                std::process::exit(1);
+            }
+            match raw_args[i + 1].parse::<u64>() {
+                Ok(n) => ilo::runtime_guard::set_max_steps(n),
+                Err(_) => {
+                    eprintln!(
+                        "error: --max-steps requires a non-negative integer, got '{}'",
+                        raw_args[i + 1]
+                    );
+                    std::process::exit(1);
+                }
+            }
+            raw_args.drain(i..i + 2);
+            continue;
+        }
+        if let Some(rest) = raw_args[i].strip_prefix("--max-steps=") {
+            match rest.parse::<u64>() {
+                Ok(n) => ilo::runtime_guard::set_max_steps(n),
+                Err(_) => {
+                    eprintln!("error: --max-steps requires a non-negative integer, got '{rest}'");
                     std::process::exit(1);
                 }
             }
@@ -4292,6 +4324,7 @@ fn main() {
                         max_ast_depth: None,
                         max_runtime: None,
                         max_output_bytes: None,
+            max_steps: None,
                     },
                     args: raw_args,
                 },
@@ -4423,7 +4456,21 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
         Some(cli::Cmd::Check(c)) => {
             let mode = cli.global.output_mode();
             let explicit_json = cli.global.explicit_json();
-            check_cmd(&c.source, mode, explicit_json, c.strict, c.show_effects)
+            if let Some(steps) = cli.global.max_steps {
+                ilo::runtime_guard::set_max_steps(steps);
+            }
+            let caps = Caps::from_cli_flags(
+                c.sandbox,
+                c.allow_http.as_deref(),
+                c.allow_fs.as_deref(),
+                c.allow_net.as_deref(),
+                c.allow_io.as_deref(),
+                c.allow_env.as_deref(),
+                c.allow_read.as_deref(),
+                c.allow_write.as_deref(),
+                c.allow_run.as_deref(),
+            );
+            check_cmd(&c.source, mode, explicit_json, c.strict, c.show_effects, caps)
         }
         Some(cli::Cmd::Explain(e)) => {
             let as_json = cli.global.explicit_json();
@@ -4758,7 +4805,12 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     ast: false,
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
-                    allow_net: None,
+                    strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
+            allow_net: None,
+            allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4784,7 +4836,12 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     ast: false,
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
-                    allow_net: None,
+                    strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
+            allow_net: None,
+            allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4815,7 +4872,12 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     ast: false,
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
-                    allow_net: None,
+                    strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
+            allow_net: None,
+            allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4841,7 +4903,12 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     ast: false,
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
-                    allow_net: None,
+                    strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
+            allow_net: None,
+            allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4867,7 +4934,12 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     ast: false,
                     tools_path: tools_config_path,
                     mcp_path: mcp_config_path,
-                    allow_net: None,
+                    strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
+            allow_net: None,
+            allow_io: None,
                     allow_read: None,
                     allow_write: None,
                     allow_run: None,
@@ -4905,7 +4977,12 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         ast: pre_ast,
         tools_path: tools_config_path,
         mcp_path: mcp_config_path,
-        allow_net: None,
+        strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
+            allow_net: None,
+            allow_io: None,
         allow_read: None,
         allow_write: None,
         allow_run: None,
@@ -5243,6 +5320,7 @@ fn check_cmd(
     _explicit_json: bool,
     strict: bool,
     show_effects: bool,
+    caps: Arc<Caps>,
 ) -> i32 {
     // Read source from file or treat as inline code.
     let (source, is_file) = if std::path::Path::new(source_arg).is_file() {
@@ -5406,7 +5484,7 @@ fn check_cmd(
                     .collect::<Vec<_>>()
                     .join(" ");
                 let call_desc = format!("{} {}", afn, arg_desc);
-                match interpreter::run(&program, Some(afn.as_str()), values) {
+                match interpreter::run_with_caps(&program, Some(afn.as_str()), values, caps.clone()) {
                     Ok(result) => {
                         if is_err {
                             // Expected an error (^e) from the function.
@@ -5485,48 +5563,25 @@ fn check_cmd(
     }
 }
 
-/// Build a `Caps` from the `--allow-*` flags on a `RunArgs`.
+/// Build a fail-closed `Caps` from the `--sandbox` and `--allow-*` flags on `RunArgs`.
 ///
-/// If none of the flags are present, returns `Caps::Permissive` (backwards-compatible
-/// unrestricted mode). As soon as any `--allow-*` flag is set, the policy
-/// switches to `Caps::Restricted` and only explicitly permitted targets are
-/// allowed.
+/// If neither `--sandbox` nor any `--allow-*` flag is present, returns
+/// `Caps::Permissive` (backwards-compatible unrestricted mode). As soon as
+/// `--sandbox` or any `--allow-*` flag is set, the policy switches to
+/// fail-closed `Caps::Sandbox` and restricts effects strictly to the declared
+/// allowlist.
 fn build_caps(r: &cli::RunArgs) -> Arc<Caps> {
-    let any = r.allow_net.is_some()
-        || r.allow_read.is_some()
-        || r.allow_write.is_some()
-        || r.allow_run.is_some()
-        || r.allow_env.is_some();
-    if !any {
-        return Arc::new(Caps::Permissive);
-    }
-    Arc::new(Caps::Restricted {
-        net: r
-            .allow_net
-            .as_deref()
-            .map(Caps::parse_allow)
-            .unwrap_or(Policy::All),
-        read: r
-            .allow_read
-            .as_deref()
-            .map(Caps::parse_allow)
-            .unwrap_or(Policy::All),
-        write: r
-            .allow_write
-            .as_deref()
-            .map(Caps::parse_allow)
-            .unwrap_or(Policy::All),
-        run: r
-            .allow_run
-            .as_deref()
-            .map(Caps::parse_allow)
-            .unwrap_or(Policy::All),
-        env: r
-            .allow_env
-            .as_deref()
-            .map(Caps::parse_allow)
-            .unwrap_or(Policy::All),
-    })
+    Caps::from_cli_flags(
+        r.sandbox,
+        r.allow_http.as_deref(),
+        r.allow_fs.as_deref(),
+        r.allow_net.as_deref(),
+        r.allow_io.as_deref(),
+        r.allow_env.as_deref(),
+        r.allow_read.as_deref(),
+        r.allow_write.as_deref(),
+        r.allow_run.as_deref(),
+    )
 }
 
 /// Dispatch the `run` subcommand via parsed RunArgs.  Returns exit code.
@@ -5730,10 +5785,12 @@ fn dispatch_run(
             && matches!(r.effective_engine(), cli::Engine::Default)
             && !inline_will_auto_run);
 
+    let mut had_warnings = false;
     if !ast_dump_mode {
         let verify_result = verify::verify(&program);
         for w in &verify_result.warnings {
             report_diagnostic(&Diagnostic::from(w).with_source(source.clone()), mode);
+            had_warnings = true;
         }
         if !verify_result.errors.is_empty() {
             for e in &verify_result.errors {
@@ -5743,7 +5800,7 @@ fn dispatch_run(
         }
     }
 
-    if had_errors {
+    if had_errors || (r.strict && had_warnings) {
         return 1;
     }
 
@@ -5796,8 +5853,16 @@ fn dispatch_run(
         );
         0
     } else {
-        // Execution dispatch based on engine
-        let engine = r.effective_engine();
+        // Execution dispatch based on engine.
+        // Fail closed: when capability sandboxing or a `--max-steps` budget is
+        // active, never bypass checks via Cranelift JIT — route through the VM.
+        let engine = if matches!(r.effective_engine(), cli::Engine::Cranelift)
+            && (caps.is_restricted() || ilo::runtime_guard::max_steps() > 0)
+        {
+            cli::Engine::Vm
+        } else {
+            r.effective_engine()
+        };
         let rest = &r.rest;
 
         match engine {
@@ -11287,6 +11352,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
+            max_steps: None,
             },
             args: vec!["f>n;1".to_string()],
         };
@@ -11308,6 +11374,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "-ai".to_string()], &global);
         assert_eq!(code, 0);
@@ -11326,6 +11393,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec!["ilo".to_string(), "help".to_string(), "lang".to_string()],
@@ -11345,6 +11413,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec!["ilo".to_string(), "help".to_string(), "ai".to_string()],
@@ -11364,6 +11433,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "-h".to_string()], &global);
         assert_eq!(code, 0);
@@ -11382,6 +11452,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // ILO-T001 is a known error code
         let code = dispatch_bare_args(
@@ -11406,6 +11477,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11429,6 +11501,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // --explain without a code argument → error exit
         let code = dispatch_bare_args(vec!["ilo".to_string(), "--explain".to_string()], &global);
@@ -11448,6 +11521,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "--version".to_string()], &global);
         assert_eq!(code, 0);
@@ -11464,6 +11538,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "-V".to_string()], &global);
         assert_eq!(code, 0);
@@ -11480,6 +11555,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "-v".to_string()], &global);
         assert_eq!(code, 0);
@@ -11498,6 +11574,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11521,6 +11598,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11553,6 +11631,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec!["ilo".to_string(), "-e".to_string(), "f>n;42".to_string()],
@@ -11572,6 +11651,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // -e with empty code string should fail
         let code = dispatch_bare_args(
@@ -11594,6 +11674,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // bench mode: requires a func name in rest
         let code = dispatch_bare_args(
@@ -11624,6 +11705,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11648,6 +11730,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11677,6 +11760,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11702,6 +11786,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11725,6 +11810,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11750,6 +11836,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11773,6 +11860,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11798,6 +11886,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11825,6 +11914,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11850,6 +11940,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(
             vec![
@@ -11877,6 +11968,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // Just runs a simple program; tests that global.ansi overrides detected mode
         let code = dispatch_bare_args(vec!["ilo".to_string(), "f>n;42".to_string()], &global);
@@ -11894,6 +11986,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "f>n;42".to_string()], &global);
         assert_eq!(code, 0);
@@ -11910,6 +12003,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         let code = dispatch_bare_args(vec!["ilo".to_string(), "f>n;42".to_string()], &global);
         assert_eq!(code, 0);
@@ -12508,7 +12602,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12539,7 +12638,12 @@ mod tests {
             ast: false,
             tools_path: Some("/tmp/t.json".to_string()),
             mcp_path: Some("/tmp/m.json".to_string()),
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12574,7 +12678,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12606,7 +12715,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12636,7 +12750,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12668,7 +12787,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12700,7 +12824,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -12728,6 +12857,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
+            max_steps: None,
             },
             args: vec![],
         };
@@ -12748,6 +12878,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
+            max_steps: None,
             },
             args: vec![],
         };
@@ -12771,6 +12902,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
+            max_steps: None,
             },
             args: vec![],
         };
@@ -12793,6 +12925,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
+            max_steps: None,
             },
             args: vec![],
         };
@@ -12823,6 +12956,7 @@ mod tests {
                 max_ast_depth: None,
                 max_runtime: None,
                 max_output_bytes: None,
+            max_steps: None,
             },
             args: vec![],
         };
@@ -13212,6 +13346,7 @@ mod tests {
             max_ast_depth: None,
             max_runtime: None,
             max_output_bytes: None,
+            max_steps: None,
         };
         // rest has first arg = "double" which matches a function name
         let code = dispatch_bare_args(
@@ -13247,7 +13382,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -13281,7 +13421,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
@@ -13313,7 +13458,12 @@ mod tests {
             ast: false,
             tools_path: None,
             mcp_path: None,
+            strict: false,
+            sandbox: false,
+            allow_http: None,
+            allow_fs: None,
             allow_net: None,
+            allow_io: None,
             allow_read: None,
             allow_write: None,
             allow_run: None,
