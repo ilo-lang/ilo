@@ -71,9 +71,14 @@ fn run_err(engine: &str, src: &str, args: &[&str]) -> String {
     );
     // Top-level Err on a Result-returning fn prints to stderr with `^` prefix
     // and exits 1 (in-process AOT-equivalent contract). Stdout is empty in
-    // that path, so the err-shape assertion reads stderr.
+    // that path, so the err-shape assertion reads stderr. Skip any leading
+    // JSON warning lines (e.g. ILO-W051 undeclared /fs effect) before `^...`.
     let s = String::from_utf8_lossy(&out.stderr);
-    s.trim_end_matches('\n').to_string()
+    s.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// `lsd dir` returns only the filenames (no path prefix), sorted, and includes

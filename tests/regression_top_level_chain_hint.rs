@@ -182,17 +182,17 @@ fn check_normal_fn_decl_unaffected(engine: &str) {
 
 // --- Negative: a builtin-shadowing name keeps its precise ILO-P011 hint ----
 //
-// `map=...` at the top level still hits the existing ILO-P011 guard for
+// `fld=...` at the top level still hits the existing ILO-P011 guard for
 // builtin shadowing — the P102 generic guard must not eclipse it.
 
-const MAP_SHADOW: &str = "map=[1 2 3];prnt map";
+const MAP_SHADOW: &str = "fld=[1 2 3];prnt fld";
 
 fn check_builtin_shadow_keeps_p011(engine: &str) {
     let (_ok, stdout, stderr) = run_capture(engine, MAP_SHADOW, "main");
     let combined = format!("{stdout}{stderr}");
     assert!(
         combined.contains("ILO-P011"),
-        "{engine}: `map=` should keep its builtin-shadow ILO-P011 hint, got: {combined}"
+        "{engine}: `fld=` should keep its builtin-shadow ILO-P011 hint, got: {combined}"
     );
 }
 

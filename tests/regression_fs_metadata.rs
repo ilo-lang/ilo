@@ -60,8 +60,11 @@ fn run_err(engine: &str, src: &str, args: &[&str]) -> String {
         "ilo {engine} {src:?} {args:?} unexpectedly succeeded: stdout={}",
         String::from_utf8_lossy(&out.stdout)
     );
-    String::from_utf8_lossy(&out.stderr)
-        .trim_end_matches('\n')
+    let s = String::from_utf8_lossy(&out.stderr);
+    s.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
         .to_string()
 }
 

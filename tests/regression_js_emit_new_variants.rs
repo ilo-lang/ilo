@@ -4,25 +4,23 @@
 // non-exhaustive match), which broke main on 2026-05-22 and blocked the
 // merge queue until this fix landed.
 
-use std::process::Command;
-
-fn ilo() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ilo"))
-}
-
 fn emit_js(src: &str) -> String {
-    let out = ilo()
-        .arg(src)
-        .arg("--emit")
-        .arg("js")
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).expect("utf8")
+    let tokens = ilo::lexer::lex(src)
+        .expect("lex")
+        .into_iter()
+        .map(|(t, r)| {
+            (
+                t,
+                ilo::ast::Span {
+                    start: r.start,
+                    end: r.end,
+                },
+            )
+        })
+        .collect();
+    let (program, errors) = ilo::parser::parse(tokens);
+    assert!(errors.is_empty(), "parse errors: {errors:?}");
+    ilo::codegen::js::emit(&program)
 }
 
 #[test]

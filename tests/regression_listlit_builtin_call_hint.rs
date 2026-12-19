@@ -57,47 +57,43 @@ fn run_ok(engine: &str, src: &str, entry: &str, args: &[&str]) -> String {
     stdout.trim().to_string()
 }
 
-// --- Repro: variadic builtin (fmt2) inside list literal -----------------
+// --- Repro: fixed-arity builtin (fmt2) inside list literal --------------
 //
-// The exact shape from data-wrangler rerun10: a CSV row built inline,
-// mixing locals (`k`, `c`) with a formatted-number column.
+// `fmt2` now has known arity 2 in the parser (like `str` with arity 1), so
+// `[k c fmt2 rv 2]` auto-expands cleanly as `[k, c, (fmt2 rv 2)]`.
 
 const FMT2_IN_LIST: &str = "f rv:n>L t;k=\"foo\";c=\"bar\";[k c fmt2 rv 2]";
 
 fn check_fmt2_hint(engine: &str) {
-    let (ok, stdout, stderr) = run_capture(engine, FMT2_IN_LIST, "f", &["3.14"]);
-    assert!(!ok, "fmt2 inside list literal must reject at parse time");
-    let combined = format!("{stdout}{stderr}");
-    assert!(
-        combined.contains("ILO-P101"),
-        "expected ILO-P101 in output, got: {combined}"
-    );
-    assert!(
-        combined.contains("fmt2"),
-        "diagnostic should name the offending builtin, got: {combined}"
-    );
-    // The hint should mention parens or bind-first - both shapes are
-    // documented in the registry entry.
-    assert!(
-        combined.contains("paren") || combined.contains("(") || combined.contains("bind"),
-        "diagnostic should suggest parens or bind-first, got: {combined}"
+    let out = run_ok(engine, FMT2_IN_LIST, "f", &["3.14"]);
+    assert_eq!(
+        out, "[foo, bar, 3.14]",
+        "known-arity fmt2 inside list literal must auto-expand cleanly ({engine})"
     );
 }
 
 // --- Repro: bare `fmt` inside list literal ------------------------------
 //
-// Same trap with `fmt` (the template form). `fmt` is also variadic and
-// not in the parser's arity table.
+// Same trap with `fmt` (the template form). `fmt` is variadic and
+// not in the parser's fixed-arity table, so it must still emit ILO-P101.
 
 const FMT_IN_LIST: &str = "f v:n>L t;k=\"foo\";[k fmt \"x={}\" v]";
 
 fn check_fmt_hint(engine: &str) {
-    let (ok, _stdout, stderr) = run_capture(engine, FMT_IN_LIST, "f", &["1"]);
+    let (ok, stdout, stderr) = run_capture(engine, FMT_IN_LIST, "f", &["1"]);
     assert!(!ok, "fmt inside list literal must reject at parse time");
-    let combined = stderr;
+    let combined = format!("{stdout}{stderr}");
     assert!(
         combined.contains("ILO-P101"),
         "expected ILO-P101 for fmt inside list, got: {combined}"
+    );
+    assert!(
+        combined.contains("fmt"),
+        "diagnostic should name the offending builtin, got: {combined}"
+    );
+    assert!(
+        combined.contains("paren") || combined.contains("(") || combined.contains("bind"),
+        "diagnostic should suggest parens or bind-first, got: {combined}"
     );
 }
 
