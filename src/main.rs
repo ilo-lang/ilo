@@ -10232,23 +10232,27 @@ mod tests {
 
     /// Locate the `ilo` binary that corresponds to the current test profile.
     ///
-    /// Unit tests run as `target/<profile>/deps/ilo-<hash>`.  The actual
-    /// binary is one directory up, at `target/<profile>/ilo`.
+    /// Supports both classic `target/<profile>/deps/ilo-<hash>` and newer Cargo
+    /// build-dir layouts (`target/<profile>/build/ilo/<hash>/ilo-<hash>`).
     fn ilo_bin() -> std::path::PathBuf {
-        // current_exe() → e.g. /…/target/debug/deps/ilo-abc123
+        if let Some(p) = option_env!("CARGO_BIN_EXE_ilo") {
+            let pb = std::path::PathBuf::from(p);
+            if pb.is_file() {
+                return pb;
+            }
+        }
         let exe = std::env::current_exe().expect("current_exe");
-        // Go up from deps/ to the profile dir (debug or release)
-        let profile_dir = exe
-            .parent() // deps/
-            .and_then(|p| p.parent()) // debug/ or release/
-            .expect("could not locate profile dir");
-        let bin = profile_dir.join("ilo");
-        assert!(
-            bin.exists(),
-            "ilo binary not found at {}; run `cargo build` first",
-            bin.display()
+        let bin_name = format!("ilo{}", std::env::consts::EXE_SUFFIX);
+        for ancestor in exe.ancestors().skip(1) {
+            let candidate = ancestor.join(&bin_name);
+            if candidate.is_file() && candidate != exe {
+                return candidate;
+            }
+        }
+        panic!(
+            "ilo binary not found in ancestors of {}; run `cargo build` first",
+            exe.display()
         );
-        bin
     }
 
     // ── subprocess: --version ─────────────────────────────────────────────────
@@ -13162,17 +13166,9 @@ mod tests {
     fn spec_json_ai_builtins_array_has_stability_fields() {
         // Run `ilo spec --json ai` and verify the builtins array is present
         // with name+stability on every entry.
-        let output = std::process::Command::new(
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("ilo"),
-        )
-        .args(["spec", "--json", "ai"])
-        .output();
+        let output = std::process::Command::new(ilo_bin())
+            .args(["spec", "--json", "ai"])
+            .output();
         // If the binary isn't available (CI test-lib mode) skip gracefully.
         let output = match output {
             Ok(o) => o,

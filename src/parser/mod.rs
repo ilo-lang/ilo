@@ -529,6 +529,14 @@ impl Parser {
             }
             // `alias` is a plain ident handled in `parse_decl_body`.
             Some(Token::Ident(s)) if s == "alias" => true,
+            // `test <fn_name> { ... }` shadow test block declaration.
+            Some(Token::Ident(s))
+                if s == "test"
+                    && matches!(self.token_at(pos + 1), Some(Token::Ident(_)))
+                    && matches!(self.token_at(pos + 2), Some(Token::LBrace)) =>
+            {
+                true
+            }
             // Foreign keywords that reach the parser as plain idents (the lexer
             // does not reserve them). Same reasoning as the `Kw*` arm above:
             // these are other languages' syntax, not ilo statements, and the
@@ -2728,7 +2736,12 @@ statement boundary; bind the chain to a local first. For example, split \
                 if self.at_body_end() {
                     break;
                 }
-                if top_level && self.is_fn_decl_start_strict(self.pos) {
+                if top_level
+                    && (self.is_fn_decl_start_strict(self.pos)
+                        || (matches!(self.token_at(self.pos), Some(Token::Ident(s)) if s == "test")
+                            && matches!(self.token_at(self.pos + 1), Some(Token::Ident(_)))
+                            && matches!(self.token_at(self.pos + 2), Some(Token::LBrace))))
+                {
                     // A fn-decl-start after a `;` at the top level always
                     // signals a sibling top-level function. Terminate this
                     // body and let the outer declaration loop pick it up.
