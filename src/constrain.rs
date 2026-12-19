@@ -17,6 +17,49 @@
 //! families (all identifiers, all numbers, all string literals) so the mask
 //! is over a small, stable set rather than the infinite identifier space.
 //!
+//! ## Brace stack
+//!
+//! A state name alone does not describe the position after a `}`: the same
+//! state can be inside a closure argument, a match body, a loop body or a
+//! brace block, and what may follow the closing brace depends on which
+//! construct is closing.  The machine is therefore a pushdown automaton with
+//! one stack of brace frames:
+//!
+//! - Accepting `{` in a state **pushes** the state to resume in once the
+//!   matching `}` arrives, then moves to the brace-body state as usual.
+//! - Accepting `}` **pops** that frame and resumes in it.  A `}` with an empty
+//!   stack closes the function body / program, which is what its transition
+//!   says (`End`).
+//!
+//! Both JSON exports carry the frames as a top-level `stack` object —
+//! `{"{": {"push": "<state>"}, "}": {"pop": true, "empty": "<state>"}}` — so a
+//! harness that applies the masks cannot miss that one stack must be
+//! maintained.  Without it the first `}` reads as end-of-program and every
+//! token after a closure argument, loop body or match arm is refused.
+//!
+//! Frame resume states are the loosest continuation covering every construct
+//! that opens from that state (see `ParseState::brace_resume`), so a token the
+//! parser accepts is never refused.  The cost is over-permission after `}`,
+//! caught by `ilo check` — the same trade the rest of the machine makes.
+//!
+//! ## Juxtaposition, and the limit of category-only state
+//!
+//! ilo's call syntax is whitespace juxtaposition, so an operand may follow an
+//! operand.  The parser then refuses a bare operand only after the value of a
+//! *statement* binding:
+//!
+//!     f>n;x=1 2          -- ILO-P001: parse error
+//!     f>n;?h x=1 2 3     -- parses: `x=1` is a comparison in expression position
+//!     f>n;=1 1 2         -- parses: `2` is a second statement
+//!
+//! All three present the same token categories (`ident = num num` on the first
+//! two), so no state in a category-only machine can accept `=1 1 2` and refuse
+//! `x=1 2`.  The machine resolves the conflict as it does brace frames:
+//! **soundness first** — a token the parser accepts is never refused — and the
+//! over-permitted binding case is caught by `ilo check`.  Closing that residue
+//! needs the real parser's expression-vs-statement context, not more
+//! hand-derived edges (issue: constrained-decoding v2).
+//!
 //! ## Design notes
 //!
 //! - The state machine is **static**: it encodes the grammar's shape, not
@@ -588,6 +631,24 @@ impl ParseState {
                 (TokenCat::False, ParseState::AfterIdent),
                 (TokenCat::Nil, ParseState::AfterIdent),
                 (TokenCat::Minus, ParseState::AfterOp),       // negative number
+                // An expression statement may open with a prefix operator —
+                // `f>n;/1 2`, `f>n;=1 1`, `f>n;&1 1`, `f>n;??nil 1` all parse.
+                // `>>` and `.!` do not open a statement (ILO-P009) and are
+                // deliberately absent.
+                (TokenCat::Plus, ParseState::AfterOp),
+                (TokenCat::Star, ParseState::AfterOp),
+                (TokenCat::Slash, ParseState::AfterOp),
+                (TokenCat::Greater, ParseState::AfterOp),
+                (TokenCat::Less, ParseState::AfterOp),
+                (TokenCat::GreaterEq, ParseState::AfterOp),
+                (TokenCat::LessEq, ParseState::AfterOp),
+                (TokenCat::Eq, ParseState::AfterOp),
+                (TokenCat::NotEq, ParseState::AfterOp),
+                (TokenCat::Amp, ParseState::AfterOp),
+                (TokenCat::Pipe, ParseState::AfterOp),
+                (TokenCat::PlusEq, ParseState::AfterOp),
+                (TokenCat::NilCoalesce, ParseState::AfterOp),
+                (TokenCat::LParen, ParseState::ExprStart),    // `(expr)` statement
                 (TokenCat::Underscore, ParseState::AfterIdent), // `_=expr` discard
                 (TokenCat::Tilde, ParseState::AfterTilde),    // `~v` Ok constructor
                 (TokenCat::Caret, ParseState::AfterCaretMatch), // `^e` Err constructor
@@ -615,6 +676,7 @@ impl ParseState {
                 (TokenCat::Bang, ParseState::AfterBang),  // `?!expr` unwrap then ternary
                 (TokenCat::Tilde, ParseState::AfterTilde),
                 (TokenCat::Caret, ParseState::AfterCaretMatch),
+                (TokenCat::LBrace, ParseState::StmtStart), // `?{...}` implicit-subject match
             ],
 
             // Expression start: operators (prefix), literals, idents, etc.
@@ -654,6 +716,7 @@ impl ParseState {
                 (TokenCat::Slash, ParseState::AfterOp),
                 (TokenCat::LBracket, ParseState::ListElem),
                 (TokenCat::LParen, ParseState::ExprStart),
+                (TokenCat::LBrace, ParseState::StmtStart), // `g={x>+x 1}` brace lambda
                 (TokenCat::Tilde, ParseState::AfterTilde),
                 (TokenCat::Caret, ParseState::AfterCaretMatch),
                 (TokenCat::Bang, ParseState::AfterBang),
@@ -694,8 +757,10 @@ impl ParseState {
                 (TokenCat::Eq, ParseState::ExprStart),
                 // `:` could be record field or type annotation
                 (TokenCat::Colon, ParseState::ExprStart),
-                // `{` could be match body or brace block
+                // `{` could match body or brace block
                 (TokenCat::LBrace, ParseState::StmtStart),
+                // `?` — nested ternary or `?ident{...}` match on this ident.
+                (TokenCat::Question, ParseState::AfterQuestion),
                 // More idents = call args (prefix call)
                 (TokenCat::Ident, ParseState::AfterIdent),
                 (TokenCat::Number, ParseState::AfterNumber),
@@ -818,6 +883,20 @@ impl ParseState {
                 (TokenCat::RBracket, ParseState::AfterIdent),
                 (TokenCat::Eof, ParseState::End),
                 (TokenCat::By, ParseState::AfterIdent), // `@i 0..n by 2`
+                (TokenCat::LBrace, ParseState::StmtStart), // `>x 0{...}`, `cond{a}{b}`
+                // A second operand follows as a call argument or ternary
+                // branch (`?h true 1 2`).  See the module docs on the
+                // juxtaposition trade.  `{` is not added: `?h true 1 {2}` is
+                // ILO-P001.
+                (TokenCat::Ident, ParseState::AfterIdent),
+                (TokenCat::Number, ParseState::AfterNumber),
+                (TokenCat::Text, ParseState::AfterText),
+                (TokenCat::True, ParseState::AfterIdent),
+                (TokenCat::False, ParseState::AfterIdent),
+                (TokenCat::Nil, ParseState::AfterIdent),
+                (TokenCat::LBracket, ParseState::ListElem),
+                (TokenCat::LParen, ParseState::ExprStart),
+                (TokenCat::Question, ParseState::AfterQuestion), // nested ternary
             ],
 
             // After a string literal.
@@ -844,6 +923,17 @@ impl ParseState {
                 (TokenCat::RBracket, ParseState::AfterIdent),
                 (TokenCat::Colon, ParseState::ExprStart), // record field
                 (TokenCat::Eof, ParseState::End),
+                (TokenCat::LBrace, ParseState::StmtStart), // `=x "a"{...}`
+                // Operand juxtaposition, as in `AfterNumber` (`?h true "a" "b"`).
+                (TokenCat::Ident, ParseState::AfterIdent),
+                (TokenCat::Number, ParseState::AfterNumber),
+                (TokenCat::Text, ParseState::AfterText),
+                (TokenCat::True, ParseState::AfterIdent),
+                (TokenCat::False, ParseState::AfterIdent),
+                (TokenCat::Nil, ParseState::AfterIdent),
+                (TokenCat::LBracket, ParseState::ListElem),
+                (TokenCat::LParen, ParseState::ExprStart),
+                (TokenCat::Question, ParseState::AfterQuestion),
             ],
 
             // End state — only EOF.
@@ -857,9 +947,98 @@ impl ParseState {
     fn valid_tokens(&self) -> Vec<TokenCat> {
         self.transitions().iter().map(|(cat, _)| *cat).collect()
     }
+
+    /// The state to resume in after the `}` matching a `{` accepted here.
+    ///
+    /// The machine has no state per braced construct kind (closure argument,
+    /// match body, loop body, brace block), so the resume state is the loosest
+    /// continuation covering all of them.  Tighter resumes would refuse tokens
+    /// the parser accepts, and for a mask over-permission is the safe
+    /// direction: a non-grammar token that slips through is caught by
+    /// `ilo check`, a refused valid token dead-ends the decode.
+    ///
+    /// `None` for states that do not accept `{`.
+    fn brace_resume(&self) -> Option<ParseState> {
+        match self {
+            // Expression or statement just completed: `;`, `}`, operators,
+            // further arguments all continue from here.
+            ParseState::AfterIdent
+            | ParseState::ExprStart
+            | ParseState::AfterOp
+            | ParseState::AfterQuestion => Some(ParseState::AfterIdent),
+            // Operand-complete positions.  The `}` may be the first half of a
+            // brace ternary (`cond{a}{b}`), so the operand state must resume.
+            ParseState::AfterNumber => Some(ParseState::AfterNumber),
+            ParseState::AfterText => Some(ParseState::AfterText),
+            // `f x:n>{...}`: a braced body ends a declaration, so the next
+            // thing is another declaration.
+            ParseState::AfterReturnType => Some(ParseState::TopLevel),
+            // A brace block is a statement; the next statement starts fresh.
+            ParseState::StmtStart => Some(ParseState::StmtStart),
+            _ => None,
+        }
+    }
+
+    /// Brace-stack effect of accepting `cat` in this state.
+    fn stack_op(&self, cat: TokenCat) -> StackOp {
+        match cat {
+            TokenCat::LBrace => match self.brace_resume() {
+                Some(resume) => StackOp::Push(resume),
+                None => StackOp::None,
+            },
+            TokenCat::RBrace if self.valid_tokens().contains(&TokenCat::RBrace) => StackOp::Pop,
+            _ => StackOp::None,
+        }
+    }
+}
+
+/// Effect of accepting a token category on the brace stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StackOp {
+    /// The token does not touch the stack.
+    None,
+    /// `{` opened a braced construct: push the state to resume in.
+    Push(ParseState),
+    /// `}` closed one: pop the innermost frame, or fall back to the
+    /// transition's own next state when no frame is open.
+    Pop,
 }
 
 // ── JSON export ────────────────────────────────────────────────────────────
+
+/// Brace-stack frames keyed by state, for the states that touch the stack.
+///
+/// Shape (states without brace transitions are absent):
+/// ```json
+/// {
+///   "AfterIdent": { "{": { "push": "AfterIdent" }, "}": { "pop": true, "empty": "End" } }
+/// }
+/// ```
+///
+/// Emitted by both `--mode states` and `--mode masks`: a harness that applies
+/// the masks must maintain the one stack these frames describe, otherwise the
+/// first `}` ends the program (see the module docs).
+fn stack_json() -> Value {
+    let frames: Vec<(String, Value)> = ParseState::ALL
+        .iter()
+        .filter_map(|state| {
+            let mut entry = serde_json::Map::new();
+            if let Some(resume) = state.brace_resume() {
+                entry.insert("{".to_string(), json!({ "push": resume.name() }));
+            }
+            if let Some(empty) = state
+                .transitions()
+                .iter()
+                .find(|(cat, _)| *cat == TokenCat::RBrace)
+                .map(|(_, next)| next.name())
+            {
+                entry.insert("}".to_string(), json!({ "pop": true, "empty": empty }));
+            }
+            (!entry.is_empty()).then(|| (state.name().to_string(), Value::Object(entry)))
+        })
+        .collect();
+    Value::Object(frames.into_iter().collect())
+}
 
 /// Build the grammar state machine as a JSON value.
 ///
@@ -874,9 +1053,14 @@ impl ParseState {
 ///     ...
 ///   },
 ///   "initial": "TopLevel",
-///   "accept": ["End"]
+///   "accept": ["End"],
+///   "stack": {
+///     "AfterIdent": { "{": { "push": "AfterIdent" }, "}": { "pop": true, "empty": "End" } }
+///   }
 /// }
 /// ```
+///
+/// `stack` lists the states that touch the brace stack (see the module docs).
 pub fn state_machine_json() -> Value {
     let states: Vec<(String, Value)> = ParseState::ALL
         .iter()
@@ -904,6 +1088,7 @@ pub fn state_machine_json() -> Value {
         "states": Value::Object(states_map),
         "initial": "TopLevel",
         "accept": ["End"],
+        "stack": stack_json(),
     })
 }
 
@@ -923,12 +1108,15 @@ pub fn vocabulary_json() -> Value {
 ///   "masks": {
 ///     "TopLevel": [1, 0, 0, ...],
 ///     ...
-///   }
+///   },
+///   "stack": { "AfterIdent": { "{": { "push": "AfterIdent" } } }
 /// }
 /// ```
 ///
 /// Each mask is a binary array of length `TokenCat::ALL.len()`.  A `1` at
-/// index `i` means `TokenCat::ALL[i]` is valid in that state.
+/// index `i` means `TokenCat::ALL[i]` is valid in that state.  `stack` is the
+/// same brace-stack table `--mode states` emits; a harness applying these masks
+/// must maintain that stack (see the module docs).
 pub fn logit_masks_json() -> Value {
     let vocab_len = TokenCat::ALL.len();
     let masks: Vec<(String, Vec<u8>)> = ParseState::ALL
@@ -955,6 +1143,7 @@ pub fn logit_masks_json() -> Value {
         "schemaVersion": 1,
         "vocabulary": vocabulary_json(),
         "masks": Value::Object(masks_map),
+        "stack": stack_json(),
     })
 }
 
@@ -989,13 +1178,30 @@ pub fn completions_at_cursor(source: &str, line: usize, col: usize) -> Value {
         }
     };
 
-    // Walk the state machine to find the current state.
+    // Walk the state machine to find the current state.  `{` pushes the state
+    // to resume in when its `}` arrives; `}` pops it (see the module docs on
+    // the brace stack).  Without that frame a `}` closing a closure argument,
+    // loop body or match arm reads as end-of-program.
     let mut state = ParseState::TopLevel;
+    let mut brace_stack: Vec<ParseState> = Vec::new();
     for (tok, _span) in &tokens {
         if let Some(cat) = TokenCat::from_token(tok) {
-            let transitions = state.transitions();
-            if let Some((_, next)) = transitions.iter().find(|(c, _)| c == &cat) {
-                state = *next;
+            let next = state
+                .transitions()
+                .iter()
+                .find(|(c, _)| c == &cat)
+                .map(|(_, next)| *next);
+            if let Some(next) = next {
+                match state.stack_op(cat) {
+                    StackOp::Push(resume) => {
+                        brace_stack.push(resume);
+                        state = next;
+                    }
+                    // An empty stack means this `}` closes the body/program,
+                    // which is the transition's own next state (`End`).
+                    StackOp::Pop => state = brace_stack.pop().unwrap_or(next),
+                    StackOp::None => state = next,
+                }
             }
             // Token not valid in current state — stay in the same state.
             // In a real constrained-decoding harness, this would never happen
@@ -1271,5 +1477,150 @@ mod tests {
     fn line_col_to_offset_past_end() {
         assert_eq!(line_col_to_offset("abc", 1, 10), 3);
         assert_eq!(line_col_to_offset("abc", 5, 1), 3);
+    }
+
+    // ── brace stack ──────────────────────────────────────────────────────────
+    //
+    // Every source below is a valid program whose `}` is followed by more
+    // code.  Before the stack existed, the walk treated the first `}` as
+    // end-of-program (`StmtStart` mapped `RBrace -> End` with no nesting), so
+    // `--completions` reported state `End` and offered only `eof` at the token
+    // after the brace — the mask refused the rest of a program the checker
+    // accepts.
+
+    #[test]
+    fn completions_after_closure_argument_recovers() {
+        // `f xs:L n>L n;ys=map {x>*x 2} xs;ys` — cursor after `}` (col 29).
+        let result = completions_at_cursor("f xs:L n>L n;ys=map {x>*x 2} xs;ys", 1, 29);
+        assert_eq!(result["state"], "AfterIdent");
+        let valid: Vec<&str> = result["validTokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(valid.contains(&";"), "statement end must be offered");
+        assert!(valid.contains(&"ident"), "the continuation `xs` must be offered");
+        assert_ne!(valid, vec!["eof"], "`}}` must not read as end-of-program");
+    }
+
+    #[test]
+    fn completions_after_braced_conditional_recovers() {
+        // `f x:n>n;y=0;>x 0{y=1};y` — cursor after `}` (col 22).
+        let result = completions_at_cursor("f x:n>n;y=0;>x 0{y=1};y", 1, 22);
+        assert_eq!(result["state"], "AfterNumber");
+        let valid: Vec<&str> = result["validTokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(valid.contains(&";"));
+        assert_ne!(valid, vec!["eof"]);
+    }
+
+    #[test]
+    fn completions_after_match_arm_recovers() {
+        // `f x:t>n;?x{"a":1;_:0};0` — cursor after `}` (col 22).
+        let result = completions_at_cursor("f x:t>n;?x{\"a\":1;_:0};0", 1, 22);
+        assert_eq!(result["state"], "AfterIdent");
+        let valid: Vec<&str> = result["validTokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(valid.contains(&";"));
+        assert_ne!(valid, vec!["eof"]);
+    }
+
+    #[test]
+    fn brace_stack_frames_are_exported() {
+        for export in [state_machine_json(), logit_masks_json()] {
+            let stack = export["stack"]
+                .as_object()
+                .expect("both exports must carry the brace-stack table");
+            let after_ident = stack["AfterIdent"].as_object().unwrap();
+            assert_eq!(after_ident["{"]["push"], "AfterIdent");
+            assert_eq!(after_ident["}"]["pop"], true);
+            assert_eq!(after_ident["}"]["empty"], "End");
+            // A state that never accepts a brace must not claim a frame.
+            assert!(!stack.contains_key("AfterDot"));
+        }
+    }
+
+    // ── operator-initial statements and operand juxtaposition ───────────────
+    //
+    // Every source below is a program `ilo check` accepts, so refusing one of
+    // its tokens is a mask defect.  The state and the offered set are what a
+    // decoding harness sees; they are the observable contract of these exports.
+
+    fn valid_tokens_at(src: &str, col: usize) -> (String, Vec<String>) {
+        let result = completions_at_cursor(src, 1, col);
+        let state = result["state"].as_str().unwrap().to_string();
+        let valid = result["validTokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        (state, valid)
+    }
+
+    #[test]
+    fn completions_offer_operator_opening_a_statement() {
+        // `/s 2` is how every division-led expression starts; the operator was
+        // absent from `StmtStart`, so the mask refused it.
+        for (src, op) in [
+            ("f>n;/1 2", "/"),
+            ("f>n;=1 1", "="),
+            ("f>n;+1 2", "+"),
+            ("f>n;>=1 1", ">="),
+            ("f>n;&1 1", "&"),
+            ("f>n;??nil 1", "??"),
+            ("f>n;(1)", "("),
+        ] {
+            let col = src.find(op).unwrap() + 1;
+            let (state, valid) = valid_tokens_at(src, col);
+            assert_eq!(state, "StmtStart", "{src}");
+            assert!(valid.iter().any(|t| t == op), "{src}: `{op}` not offered");
+        }
+    }
+
+    #[test]
+    fn completions_offer_operand_after_operand() {
+        // `f>n;?h true 1 2` — the `else` branch follows a complete operand.
+        let src = "f>n;?h true 1 2";
+        let (state, valid) = valid_tokens_at(src, src.find(" 2").unwrap() + 2);
+        assert_eq!(state, "AfterNumber");
+        assert!(valid.iter().any(|t| t == "num"), "operand not offered: {valid:?}");
+        assert!(valid.iter().any(|t| t == "ident"));
+    }
+
+    #[test]
+    fn completions_offer_nested_ternary_after_ident() {
+        // `f>n;y=5;?h true y ?h true 2 3` — `?` follows an operand that is
+        // itself a branch of an outer ternary.
+        let src = "f>n;y=5;?h true y ?h true 2 3";
+        let (state, valid) = valid_tokens_at(src, src.find(" ?h true 2").unwrap() + 2);
+        assert_eq!(state, "AfterIdent");
+        assert!(valid.iter().any(|t| t == "?"), "`?` not offered: {valid:?}");
+    }
+
+    #[test]
+    fn juxtaposition_over_permits_the_binding_case_by_design() {
+        // The parser refuses a bare operand after a *statement binding*'s value
+        // (`f>n;x=1 2` → ILO-P001) but accepts the same categories in
+        // expression position (`f>n;?h x=1 2 3` parses).  Both arrive in
+        // `AfterNumber`, so the machine cannot separate them; it offers the
+        // operand and leaves the residue to `ilo check`.  Pinned here so the
+        // trade cannot be reversed silently by a future edge edit.
+        let src = "f>n;x=1 2";
+        let (state, valid) = valid_tokens_at(src, src.len());
+        assert_eq!(state, "AfterNumber");
+        assert!(
+            valid.iter().any(|t| t == "num"),
+            "soundness wins: the parser-accepted operand is offered"
+        );
     }
 }

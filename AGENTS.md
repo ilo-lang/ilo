@@ -4,7 +4,7 @@
 
 - GitHub: https://github.com/ilo-lang/ilo
 - Language spec: [SPEC.md](SPEC.md)
-- Current version: **0.11.6** (installed at `~/.cargo/bin/ilo` via `cargo install`)
+- Current version: **26.8.0** (this working tree; `cargo install --path .` to put it on `PATH`)
 
 ## What ilo is
 
@@ -33,7 +33,7 @@ Prefix-notation, strongly-typed, AI-agent-first language. Programs are small, ve
 
 ```bash
 ilo 'dbl x:n>n;*x 2' 5          # inline code
-ilo program.ilo funcname args   # from file
+ilo program.@ funcname args     # from file
 cargo test                       # full test suite
 ```
 
@@ -45,7 +45,7 @@ Every new builtin reserves its name from the user namespace at parse time (`ILO-
 2. **3-char names are discouraged but not banned.** The 3-char surface is already dense and most short forms are taken. If a 3-char name reads obviously natural for the operation (and no plausible domain binding would reach for it), it's acceptable, but the long form must land first and the 3-char form is added as an alias afterwards. Call out the new reservation in the changelog.
 3. **Short aliases come later.** Once the long-name builtin has shipped, a short alias may be added through the `builtin_aliases` mechanism (see `src/ast/mod.rs` and the `### Builtin aliases` section of SPEC.md) - but only if:
    - The long form is unambiguous (no other builtin or near-name conflicts).
-   - The short form does not shadow a plausible user binding (e.g. `ct` for "count" was unsafe because analytics agents reach for it as "category text"; `nwhere` or `countif` would have been the right long form). Verify by `grep`-ing recent persona artifacts (`/tmp/ilo-persona-*/`) and `examples/*.ilo` for binding-position uses of the candidate alias.
+   - The short form does not shadow a plausible user binding (e.g. `ct` for "count" was unsafe because analytics agents reach for it as "category text"; `nwhere` or `countif` would have been the right long form). Verify by `grep`-ing recent persona artifacts (`/tmp/ilo-persona-*/`) and `examples/*.@` for binding-position uses of the candidate alias.
    - The new reservation is added to the `### Reserved namespaces` enumeration in `SPEC.md` in the same commit, and a targeted ILO-P011 guard is added in `parse_decl` / `parse_stmt` / `parse_fn_decl` to reject the alias as a binding or user-function name (mirroring the canonical-builtin check). Precedent: `rng` → `range` (feature/mp-rng-aliases).
 4. **Drift guard.** `tests/regression_reserved_names_doc.rs` asserts the SPEC enumeration matches `Builtin::ALL` at test time. Adding a builtin without updating the doc fails the suite - that's the contract that keeps the published forecast accurate.
 5. **Existing short builtins are grandfathered.** Anything already on the reserve list (`avg`, `ct`, `sin`, `flat`, `frq`, …) stays. The 3+ char-first rule applies to new entries only.

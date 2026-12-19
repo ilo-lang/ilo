@@ -67,7 +67,8 @@ Failure (`Value::Err` returned from the entry function):
 ```
 
 Lex / parse / type errors are emitted as one diagnostic JSON object per
-error to `stdout`; see `reference/diagnostics.md`. The `schemaVersion`
+error to **stderr** (NDJSON); `stdout` stays empty and the exit code is `1`.
+See `reference/diagnostics.md`. The `schemaVersion`
 field was added in 0.12.1; it is strictly additive and old consumers
 that read `ok` / `error` keep working.
 

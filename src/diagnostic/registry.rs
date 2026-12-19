@@ -486,12 +486,12 @@ treats it as a single operand.
         short: "use-import name not found",
         long: r#"## ILO-P019: use-import name not found
 
-A `use "path.@" { name }` declaration listed a name that does not
+A `use "path.@" [name1 name2]` declaration listed a name that does not
 exist in the imported file. The other names in the list are still
 imported; only the missing ones produce this diagnostic.
 
 **Fix:** correct the spelling, or remove the missing name from the
-import list.
+import list. Only a name that exists in the imported file can be listed.
 "#,
     },
     ErrorEntry {

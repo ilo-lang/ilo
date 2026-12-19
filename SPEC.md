@@ -1679,6 +1679,8 @@ Match replaces `switch`. There is no fall-through - each arm is independent. The
 | `wh cond{body}` | while loop |
 | `brk` / `brk expr` | exit enclosing loop (optional value) |
 | `cnt` | skip to next iteration of enclosing loop |
+| `defer expr` | run `expr` when the enclosing block exits (any path) |
+| `errdefer expr` | run `expr` when the enclosing block exits via an error |
 | `expr>>func` | pipe: pass result as last arg to func (Result-aware: `^e` short-circuits) |
 
 ---
@@ -1938,6 +1940,19 @@ f>n;i=0;s=0;wh <i 5{i=+i 1;>=i 3{cnt};s=+s i};s   -- s = 3 (skips i>=3)
 `brk expr` provides an optional value (currently discarded - the loop result is the last body value before the break).
 
 Both `brk` and `cnt` work inside braced conditionals within loops. Using them outside a loop is a compile-time error (no-op in current implementation).
+
+### Deferred Cleanup
+
+`defer expr` runs `expr` when the enclosing block exits - normal completion, `ret`, `brk`, `cnt`, or error. `errdefer expr` runs `expr` only when the block exits via an error. Deferred expressions are evaluated for effect; their value is discarded.
+
+```
+f>t;defer prnt "cleanup";prnt "body";"done"     -- body, cleanup, done
+g>n;defer prnt "first";defer prnt "second";1    -- second, first (LIFO)
+h>R n t;errdefer prnt "failed";^"io error"      -- failed
+k>R n t;errdefer prnt "failed";~42              -- nothing
+```
+
+Defers are block-scoped: a `defer` inside a loop body or braced conditional fires once per entry of that block, not once per function call. A defer at function scope fires once, at function exit. Both forms are reserved words and cannot be used as binding names (ILO-P011).
 
 ### Pipe Operator
 
@@ -2822,9 +2837,13 @@ ilo constrain [--mode states|masks|completions] [--file FILE --line N --col N]  
 
 **`ilo constrain`.** Three modes export the parser grammar so an external LLM harness can apply constrained decoding at generation time, making syntactically invalid ilo unreachable before `ilo check` ever runs.
 
-- `ilo constrain` (default, `--mode states`) emits the grammar as a JSON state machine: `{"schemaVersion":1,"states":{"TopLevel":{"transitions":{"type":"AfterType",...}},...},"initial":"TopLevel","accept":["End"]}`. 29 parse states (`TopLevel`, `FnHeader`, `ParamType`, `ExprStart`, `AfterOp`, `MatchArm`, ...) each list the token categories that the parser accepts at that position and the next state each transitions to. A host harness loads the state machine and walks it token-by-token to constrain generation.
-- `ilo constrain --mode masks` emits per-state binary masks over a 59-entry token-category vocabulary: `{"schemaVersion":1,"vocabulary":["type","tool","use",..."eof"],"masks":{"TopLevel":[1,1,1,...0],...}}`. Each mask array has length equal to the vocabulary; a `1` at index `i` means `vocabulary[i]` is valid in that state. Map onto the target model's BPE tokeniser to mask logits at each generation step.
+- `ilo constrain` (default, `--mode states`) emits the grammar as a JSON state machine: `{"schemaVersion":1,"states":{"TopLevel":{"transitions":{"type":"AfterType",...}},...},"initial":"TopLevel","accept":["End"],"stack":{"AfterIdent":{"{":{"push":"AfterIdent"},"}":{"pop":true,"empty":"End"}},...}}`. 30 parse states (`TopLevel`, `FnHeader`, `ParamType`, `ExprStart`, `AfterOp`, `MatchArm`, ...) each list the token categories that the parser accepts at that position and the next state each transitions to. A host harness loads the state machine and walks it token-by-token to constrain generation.
+- `ilo constrain --mode masks` emits per-state binary masks over a 58-entry token-category vocabulary: `{"schemaVersion":1,"vocabulary":["type","tool","use",..."eof"],"masks":{"TopLevel":[1,1,1,...0],...},"stack":{...}}`. Each mask array has length equal to the vocabulary; a `1` at index `i` means `vocabulary[i]` is valid in that state. Map onto the target model's BPE tokeniser to mask logits at each generation step.
 - `ilo constrain --mode completions --file foo.ilo --line 3 --col 12` tokenises the source up to the 1-based line/col cursor, runs the token stream through the state machine to determine the current parse state, and returns `{"schemaVersion":1,"state":"FnHeader","validTokens":["<","ident",">",...]}`.
+
+**The harness must maintain the brace stack.** `stack` (emitted by both `states` and `masks`) maps each brace-touching state to its brace effects: `{` pushes the state to resume in when the matching `}` arrives, and `}` pops it (`empty` names the state to enter when the stack is empty, i.e. the `}` closed the outermost body and the program ends). Without that stack the first `}` reads as end-of-program, so a closure argument (`map {x>…}`), braced conditional, loop body or match arm is unmaskable unless it is the last thing in the file. `completions` maintains the stack internally, so its answers are correct for nested bodies without any host bookkeeping.
+
+**The machine never refuses a token the parser accepts; where it cannot be exact, it over-permits.** Edges are derived from the parser, not from a grammar sketch. `StmtStart` accepts the prefix operators that can open an expression statement (`f>n;/1 2`, `f>n;=1 1`, `f>n;&1 1`, `f>n;??nil 1` all parse), and `AfterIdent`/`AfterNumber`/`AfterText` accept a following operand where the tokens read as call arguments or ternary branches (`f>n;?h true 1 2`). Where the parser's decision depends on bookkeeping the machine does not carry, the machine takes the permissive branch and `ilo check` catches the residue. The measured case: `f>n;x=1 2` is ILO-P001 (a statement binding cannot take a second operand) while `f>n;?h x=1 2 3` parses — identical token categories, different parser context. A category-only state machine cannot be both sound and exact there; exactness requires the parser's own state, which is what `--mode completions` reports. Harnesses that need exactness for a completed prefix should use `completions`; harnesses applying masks during generation should prefer soundness and let `ilo check` gate.
 
 The state machine is static (it encodes the grammar's shape, not parser bookkeeping like arity tables or lambda context). It prevents lex/parse errors at generation time; type errors (ILO-T004, ILO-T006) and runtime errors are still caught by `ilo check` and `ilo run`. ilo's prefix notation and small keyword set make the state space small and the masks strong.
 

@@ -5757,8 +5757,13 @@ fn dispatch_run(
         };
         let run_args = parse_cli_args_typed(&program, func_name, raw);
         let json = matches!(mode, OutputMode::Json);
-        run_bench(&program, func_name, &run_args, json, silent);
-        0
+        match run_bench(&program, func_name, &run_args, json, silent) {
+            Ok(()) => 0,
+            Err(d) => {
+                report_diagnostic(&d.with_source(source.clone()), mode);
+                1
+            }
+        }
     } else if r.explain {
         let filename = if is_file {
             Some(source_arg.as_str())
@@ -6950,13 +6955,18 @@ fn emit_bench_json(
     bench_println(silencer, &line);
 }
 
+/// Benchmark `func_name` on every eligible engine.
+///
+/// Returns the first engine error as a diagnostic instead of panicking: a
+/// `--bench` run of a program that cannot execute (wrong arity, runtime error)
+/// is a normal failed run, reported the same way `ilo run` reports it.
 fn run_bench(
     program: &ast::Program,
     func_name: Option<&str>,
     args: &[interpreter::Value],
     json: bool,
     silent: bool,
-) {
+) -> Result<(), Diagnostic> {
     use std::io::Write;
     use std::process::Command;
     use std::time::Instant;
@@ -6970,6 +6980,11 @@ fn run_bench(
     // harness still receives the bench numbers on stdout.
     let silencer = if silent { StdoutSilencer::new() } else { None };
 
+    // Probe once before warming up. A program that cannot execute at all must
+    // not run 100 warmup iterations into the harness stream, and must not reach
+    // the engine loops — `ilo run` surfaces the same diagnostic.
+    interpreter::run(program, func_name, args.to_vec()).map_err(|e| Diagnostic::from(&e))?;
+
     // -- Rust interpreter benchmark --
     // Warmup
     for _ in 0..100 {
@@ -6979,8 +6994,8 @@ fn run_bench(
     let start = Instant::now();
     let mut result = interpreter::Value::Nil;
     for _ in 0..iterations {
-        result = interpreter::run(program, func_name, args.to_vec())
-            .expect("interpreter error during benchmark");
+        result =
+            interpreter::run(program, func_name, args.to_vec()).map_err(|e| Diagnostic::from(&e))?;
     }
     let interp_dur = start.elapsed();
     let interp_ns = interp_dur.as_nanos() / iterations as u128;
@@ -7008,7 +7023,7 @@ fn run_bench(
     }
 
     // -- Register VM benchmark --
-    let compiled = vm::compile(program).expect("compile error in benchmark");
+    let compiled = vm::compile(program).map_err(|e| Diagnostic::from(&e))?;
     // Warmup
     for _ in 0..100 {
         let _ = vm::run(&compiled, func_name, args.to_vec());
@@ -7017,8 +7032,7 @@ fn run_bench(
     let start = Instant::now();
     let mut vm_result = interpreter::Value::Nil;
     for _ in 0..iterations {
-        vm_result =
-            vm::run(&compiled, func_name, args.to_vec()).expect("VM error during benchmark");
+        vm_result = vm::run(&compiled, func_name, args.to_vec()).map_err(|e| Diagnostic::from(&e))?;
     }
     let vm_dur = start.elapsed();
     let vm_ns = vm_dur.as_nanos() / iterations as u128;
@@ -7062,7 +7076,7 @@ fn run_bench(
     for _ in 0..iterations {
         vm_result = vm_state
             .call(call_name, args.to_vec())
-            .expect("VM reusable error during benchmark");
+            .map_err(|e| Diagnostic::from(&e))?;
     }
     let vm_reuse_dur = start.elapsed();
     let vm_reuse_ns = vm_reuse_dur.as_nanos() / iterations as u128;
@@ -7121,6 +7135,10 @@ fn run_bench(
         let chunk = &compiled.chunks[fi];
         let nan_consts = &compiled.nan_constants[fi];
         let nan_args: Vec<u64> = args.iter().map(|v| vm::NanVal::from_value(v).0).collect();
+        // A JIT runtime error is the same class the interpreter and VM report,
+        // so it leaves as a diagnostic rather than a panic. `NotEligible` and
+        // `Panic` stay engine-internal assertions.
+        let mut jit_err: Option<Diagnostic> = None;
         vm::with_active_registry(&compiled, || {
             if let Some(jit_func) = vm::jit_cranelift::compile(chunk, nan_consts, &compiled) {
                 let entry_name = compiled.func_names.get(fi).map(|s| s.as_str());
@@ -7131,8 +7149,24 @@ fn run_bench(
                 let start = Instant::now();
                 let mut jit_result_bits = 0u64;
                 for _ in 0..iterations {
-                    jit_result_bits = vm::jit_cranelift::call(&jit_func, &nan_args, entry_name)
-                        .expect("Cranelift JIT error during benchmark");
+                    jit_result_bits =
+                        match vm::jit_cranelift::call(&jit_func, &nan_args, entry_name) {
+                            Ok(bits) => bits,
+                            Err(vm::jit_cranelift::JitCallError::Runtime(e)) => {
+                                jit_err = Some(Diagnostic::from(&e));
+                                return;
+                            }
+                            // Neither of the remaining variants produced a
+                            // measurement, and the VM row above already
+                            // measured the same program, so the JIT row is
+                            // skipped instead of asserted. `Panic` keeps the
+                            // tagged breadcrumb `ilo run` emits for it.
+                            Err(vm::jit_cranelift::JitCallError::Panic { msg }) => {
+                                vm::jit_cranelift::note_jit_panic_fallback(&msg, "bytecode VM");
+                                return;
+                            }
+                            Err(vm::jit_cranelift::JitCallError::NotEligible) => return,
+                        };
                 }
                 let jit_dur = start.elapsed();
                 let ns = jit_dur.as_nanos() / iterations as u128;
@@ -7166,6 +7200,9 @@ fn run_bench(
                 }
             }
         });
+        if let Some(d) = jit_err {
+            return Err(d);
+        }
     }
 
     #[allow(unused_variables)]
@@ -7176,45 +7213,55 @@ fn run_bench(
             let chunk = &compiled.chunks[fi];
             let nan_consts = &compiled.nan_constants[fi];
             if let Some(jit_func) = vm::jit_llvm::compile(chunk, nan_consts) {
-                for _ in 0..100 {
-                    let _ = vm::jit_llvm::call(&jit_func, &jit_args);
-                }
+                // `jit_llvm::call` returns `None` when the compiled entry
+                // does not accept this arity. The VM row above already
+                // measured this program, so a declined LLVM call skips the
+                // LLVM row instead of asserting the process dead.
+                'llvm: {
+                    for _ in 0..100 {
+                        if vm::jit_llvm::call(&jit_func, &jit_args).is_none() {
+                            break 'llvm;
+                        }
+                    }
 
-                let start = Instant::now();
-                let mut jit_result = 0.0f64;
-                for _ in 0..iterations {
-                    jit_result = vm::jit_llvm::call(&jit_func, &jit_args)
-                        .expect("LLVM JIT error during benchmark");
-                }
-                let jit_dur = start.elapsed();
-                let ns = jit_dur.as_nanos() / iterations as u128;
-                jit_llvm_ns = Some(ns);
+                    let start = Instant::now();
+                    let mut jit_result = 0.0f64;
+                    for _ in 0..iterations {
+                        match vm::jit_llvm::call(&jit_func, &jit_args) {
+                            Some(v) => jit_result = v,
+                            None => break 'llvm,
+                        }
+                    }
+                    let jit_dur = start.elapsed();
+                    let ns = jit_dur.as_nanos() / iterations as u128;
+                    jit_llvm_ns = Some(ns);
 
-                let result_str = if jit_result == (jit_result as i64) as f64 {
-                    format!("{}", jit_result as i64)
-                } else {
-                    format!("{}", jit_result)
-                };
-                if json {
-                    emit_bench_json(
-                        "llvm",
-                        None,
-                        &result_str,
-                        iterations,
-                        jit_dur.as_nanos() as f64 / 1e6,
-                        ns,
-                        silencer.as_ref(),
-                    );
-                } else {
-                    bench_println(silencer.as_ref(), "LLVM JIT");
-                    bench_println(silencer.as_ref(), &format!("  result:     {}", result_str));
-                    bench_println(silencer.as_ref(), &format!("  iterations: {}", iterations));
-                    bench_println(
-                        silencer.as_ref(),
-                        &format!("  total:      {:.2}ms", jit_dur.as_nanos() as f64 / 1e6),
-                    );
-                    bench_println(silencer.as_ref(), &format!("  per call:   {}ns", ns));
-                    bench_println(silencer.as_ref(), "");
+                    let result_str = if jit_result == (jit_result as i64) as f64 {
+                        format!("{}", jit_result as i64)
+                    } else {
+                        format!("{}", jit_result)
+                    };
+                    if json {
+                        emit_bench_json(
+                            "llvm",
+                            None,
+                            &result_str,
+                            iterations,
+                            jit_dur.as_nanos() as f64 / 1e6,
+                            ns,
+                            silencer.as_ref(),
+                        );
+                    } else {
+                        bench_println(silencer.as_ref(), "LLVM JIT");
+                        bench_println(silencer.as_ref(), &format!("  result:     {}", result_str));
+                        bench_println(silencer.as_ref(), &format!("  iterations: {}", iterations));
+                        bench_println(
+                            silencer.as_ref(),
+                            &format!("  total:      {:.2}ms", jit_dur.as_nanos() as f64 / 1e6),
+                        );
+                        bench_println(silencer.as_ref(), &format!("  per call:   {}ns", ns));
+                        bench_println(silencer.as_ref(), "");
+                    }
                 }
             }
         }
@@ -7225,7 +7272,7 @@ fn run_bench(
     // (tree/vm/jit/aot) and the human-readable comparator only makes sense
     // alongside the text-mode summary block below.
     if json {
-        return;
+        return Ok(());
     }
     let py_code = ilo::backend::python::emit_to_string(program);
     let call_func = func_name.unwrap_or("main").replace('-', "_");
@@ -7426,6 +7473,8 @@ print(f"__NS__={{_per}}")
             );
         }
     }
+
+    Ok(())
 }
 
 // Moved to `ilo::cli_parse::split_top_level_commas` so the AOT runtime can
