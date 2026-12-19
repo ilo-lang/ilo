@@ -90,9 +90,7 @@ Every builtin name, builtin alias, and control-flow keyword is reserved. Using a
 
 **3-char control-flow**: `brk` (break) `cnt` (continue) `ret` (return). `ret` from inside any loop body (`@x xs`, `@i a..b`, `wh`) returns from the enclosing fn directly - no sentinel-flag pattern needed.
 
-**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `matvec` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `rand-bytes` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `uniqby` `variance` `walk` `where` `window` `wra` `wrl`
-**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `matvec` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `rand-bytes` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `uniqby` `variance` `walk` `window` `wra` `wrl`
-**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `seed` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `uniqby` `variance` `walk` `window` `wra` `wrl`
+**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `matvec` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `rand-bytes` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `seed` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `tz-offset` `uniqby` `variance` `walk` `where` `window` `wra` `wrl`
 
 **Builtin aliases** (long-form names that resolve to short builtins, also reserved): `length`→`len`, `head`→`hd`, `tail`→`tl`, `reverse`→`rev`, `sort`→`srt`, `slice`→`slc`, `unique`→`unq`, `filter`→`flt`, `fold`→`fld`, `flatten`→`flat`, `concat`→`cat`, `contains`→`has`, `group`→`grp`, `average`→`avg`, `print`→`prnt`, `trim`→`trm`, `split`→`spl`, `format`→`fmt`, `regex`→`rgx`, `read`→`rd`, `readlines`→`rdl`, `write`→`wr`, `writelines`→`wrl`, `ceil`→`cel`, `round`→`rou`, `rand`/`random`→`rnd`, `rng`→`range`, `string`→`str`, `number`→`num`.
 
@@ -132,9 +130,6 @@ main>n;n=0;@line (for-line "stdin"){prnt line;n=+ n 1};n
 ## Date/time builtins
 
 `now` and `now-ms` are not the whole surface. Full set: `now` (Unix seconds), `now-ms` (Unix ms), `dtfmt ts fmt` (timestamp to text), `dtparse s fmt` (text to timestamp, `R n t`), `dtparse-rel s now` (relative phrase like `"in 3 days"` / `"last monday"` anchored at `now`, `R n t`). Reach for `dtparse-rel` before hand-rolling phrase parsers. Details in `ilo skill get ilo-builtins-text`.
-**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `matvec` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `rand-bytes` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `uniqby` `variance` `walk` `window` `wra` `wrl`
-**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `matvec` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `uniqby` `variance` `walk` `window` `wra` `wrl`
-**4-char+**: `acos` `asin` `atan` `argmax` `argmin` `argsort` `basename` `chars` `chunks` `clamp` `cprod` `cumsum` `dirname` `dot` `drop` `dtfmt` `dtparse` `dtparse-rel` `enumerate` `flat` `flatmap` `fmod` `fmt2` `fsize` `glob` `ifft` `inv` `isdir` `isfile` `jdmp` `jkeys` `jpar` `jpth` `len` `mapr` `matmul` `mdel` `median` `mget` `mhas` `mkeys` `mmap` `mpairs` `mset` `mtime` `mvals` `padl` `padr` `partition` `pathjoin` `prnt` `prod` `quantile` `range` `rdb` `rdin` `rdinl` `rdjl` `rdl` `rndn` `rsrt` `setdiff` `setinter` `setunion` `sleep` `solve` `sqrt` `stdev` `take` `transpose` `tz-offset` `uniqby` `variance` `walk` `window` `wra` `wrl`
 
 ## Common pitfalls
 
@@ -162,6 +157,30 @@ On first run in a directory containing `.claude/skills/` or `.pi/agent/skills/`,
 ## ilo mcp
 
 `ilo mcp` runs as an MCP server (JSON-RPC 2.0 over stdio), exposing 6 typed tools: `check`, `run`, `explain`, `constrain`, `fix`, `skill`. Any agent harness can add ilo as an MCP server: `{"mcpServers":{"ilo":{"command":"ilo","args":["mcp"]}}}`.
+
+## Hardening: `--strict`, `--sandbox`, Receipts, `#observe`, and Doc Tests
+
+- **Blocking verification (`--strict`)**: `ilo check --strict <file.@>` and `ilo run --strict <file.@>` fail closed on `ILO-W030` (`req`/`ens` contracts), `ILO-W051` (undeclared `/http /fs /io /net /ml /time /rand` effect sigils), and `ILO-W060` (unhandled `R` Result values discarded or ignored without `?{^e:...}`, `!`, `>>`, or `default-on-err`).
+- **Fail-closed sandbox (`--sandbox` / `--allow-*` / `--max-steps`)**: passing `--sandbox` or any `--allow-*` flag (`--allow-fs`, `--allow-env`, `--allow-http`, `--allow-net`, `--allow-io`, `--allow-read`, `--allow-write`, `--allow-run`) denies all unmentioned side effects across VM, interpreter, and tree-bridge builtins (`rd`, `rdl`, `rdjl`, `wr`, `wrl`, `env`, `env-or`, `get`, `pst`, `rdin`). `--max-steps <n>` aborts runaway loops deterministically with `ILO-R018`.
+- **External-key HMAC receipts**: `ilo check <file.@> --strict --sandbox --receipt receipt.json` signs a receipt only on exit 0; `ilo receipt verify receipt.json [--file <file.@>] [--key <keyfile>]` validates source SHA-256, AST digest, shadow-test digest, policy digest, and constant-time HMAC-SHA256. Keys resolve from `--key` > `$ILO_RECEIPT_KEY` > `~/.ilo/receipt.key` (`0600`) and MUST live outside the project/repo (`ILO-R701`).
+- **CLI-visible `#observe`**: `#observe "label" expr` or `#observe expr` passes its value through transparently and emits `{"kind":"observe","label":...,"value":...,"line":...}` in `ilo run --json` and `ilo check --json` shadow tests:
+
+```ilo
+step x:n>n;v=#observe "doubled" *x 2;+v 1
+test step { ok step 5 11 }
+```
+
+- **Markdown doc tests**: `ilo test --doc <file.md> [--json]` extracts and executes fenced `ilo` / `@` code blocks (supporting `ignore` and `compile_fail` tags) and exits non-zero on any drift or failure.
+
+## Anti-Shortcut Rules
+
+When authoring or repairing ilo code, agents MUST obey these non-negotiable rules:
+
+1. **Never weaken or delete `req` / `ens` contracts** to silence `ILO-W030`. Add the required guard at the call site or fix the function's return value so the contract holds.
+2. **Never delete, comment out, or weaken shadow `test` blocks** to make `ilo check` or `--receipt` pass. Fix the code until every existing and new assertion passes.
+3. **Never disable `--strict`** or omit required effect sigils (`/fs`, `/http`, `/io`, `/net`, `/time`, `/rand`) to work around `ILO-W051` or `ILO-W060`. Declare the minimal effect sigil and handle every `R` Result explicitly.
+4. **Never store, copy, or point receipt HMAC keys inside the project or git repository directory.** Keep keys external (`~/.ilo/receipt.key` with `0600` perms or `$ILO_RECEIPT_KEY` outside the repo); in-project keys fail closed with `ILO-R701`.
+5. **Never widen `--sandbox` with blanket `--allow-*` wildcards** when a narrower path/host/var allowlist works, and never edit `engineering/invariants.md` or `.github/reviewer/mapper.py` to evade invariant coverage checks.
 
 ## Compatibility note
 

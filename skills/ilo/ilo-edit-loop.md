@@ -38,4 +38,8 @@ Same `code` three times after applying `hint`: dump source + diagnostics, stop. 
 
 ## Tooling
 
-`ilo check --json` verify only; `--strict` exits 1 on warnings. `ilo run --json` wraps stdout as `{"ok"|"error"}`. `ilo explain CODE --json` structured long-form. `ilo serv` long-lived JSON loop without process spawn. `-j` is a universal short alias for `--json` on every subcommand (ILO-442) — `ilo check -j file.ilo`.
+`ilo check --strict --json` fails closed on warnings (`ILO-W030` `req`/`ens`, `ILO-W051` undeclared effect sigils, `ILO-W060` unhandled `R` Result). `ilo check --strict --sandbox --receipt receipt.json` signs a verification receipt with an external HMAC key (`~/.ilo/receipt.key` `0600` or `$ILO_RECEIPT_KEY`; in-project keys fail with `ILO-R701`); verify with `ilo receipt verify receipt.json`. `ilo run --strict --sandbox --allow-fs=/tmp --max-steps 50000 --json` enforces fail-closed capabilities, deterministic step caps (`ILO-R018`), and wraps stdout as `{"ok"|"error", "observations": [...]}` when `#observe` fires. `ilo test --doc <file.md>` executes fenced `ilo`/`@` markdown blocks. `ilo explain CODE --json` prints structured long-form help. `-j` is the short alias for `--json` everywhere.
+
+## Anti-Shortcut Rules
+
+Never weaken or remove `req`/`ens` contracts, never delete or trivialise shadow `test` blocks, never drop `--strict` to hide `ILO-W030`/`ILO-W051`/`ILO-W060`, and never store receipt keys inside the project directory (`ILO-R701`). Fix the code, not the gate.

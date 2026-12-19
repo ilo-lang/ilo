@@ -72,9 +72,17 @@ Exit 0 on all-pass, 1 on any failure. Default engine is `vm`; `--engine jit` / `
 
 Parser nesting is capped at 256 by default — guards `ilo serv` and any other context that compiles untrusted source against `((((...((1+1))))...))` DoS payloads that would otherwise blow the parser stack. Hand-written ilo rarely exceeds depth 10. Override with `--max-ast-depth N` on `ilo`, `ilo run`, `ilo check`, `ilo build`, or `ilo serv` when a real program needs more. Hitting the cap surfaces as `ILO-P103`.
 
-## Runtime + output caps
+## Runtime + output + capability caps
 
-`ilo run`: wall-clock 60 s (`ILO-R016`), stdout ~100 MB (`ILO-R017`). Override: `--max-runtime SECS` / `--max-output-bytes BYTES` (0 disables). Hitting either = missing loop increment or no base case.
+- `ilo run --strict`: blocks execution on `ILO-W030`, `ILO-W051`, `ILO-W060`, `ILO-T032`/`ILO-T033`.
+- `ilo run --sandbox [--allow-fs=...] [--allow-env=...] [--allow-http=...] [--allow-net=...] [--allow-io=...]`: fail-closed capability sandbox (any `--allow-*` flag or `--sandbox` restricts all unmentioned effects to deny-all; violations surface `ILO-CAP-001` / `ILO-R019`).
+- Resource caps: `--max-steps N` (`ILO-R018`), `--max-runtime SECS` (`ILO-R016`, default 60 s), `--max-output-bytes BYTES` (`ILO-R017`, default ~100 MB).
+- Receipts: `ilo check file.@ --strict --sandbox --receipt receipt.json` + `ilo receipt verify receipt.json` (external key only; in-project keys refused with `ILO-R701`).
+- Observations & doc tests: `#observe "label" expr` emits `{"kind":"observe","label":...,"value":...,"line":...}` in `--json` mode for `ilo run` and `ilo check` shadow tests; `ilo test --doc <file.md>` runs fenced `ilo`/`@` blocks.
+
+## Anti-Shortcut Rules
+
+Never weaken `req`/`ens` clauses, delete shadow `test` blocks, disable `--strict`, store receipt keys inside the project repo, or edit `engineering/invariants.md` / `.github/reviewer/mapper.py` to bypass CI gates.
 
 ## Packages
 
