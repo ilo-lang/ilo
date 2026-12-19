@@ -53,15 +53,43 @@ closed on runaway loops.
 ## RECEIPT-1: External-Key HMAC Receipts & Trust Boundary
 
 - Covers: `src/receipt.rs`
-- Required tests: `tests/v26_9_receipts.rs`
-- Verified by: [v26_9_receipts.rs](../tests/v26_9_receipts.rs)
+- Required tests: `tests/v26_9_receipts.rs`, `tests/v26_10_cross_engine_receipts.rs`
+- Verified by: [v26_9_receipts.rs](../tests/v26_9_receipts.rs), [v26_10_cross_engine_receipts.rs](../tests/v26_10_cross_engine_receipts.rs)
 
 `ilo check --receipt` and `ilo receipt verify` must refuse fail-closed
 (`ILO-R701`) any HMAC key path residing inside the target source directory or
 an enclosing git repository root. Auto-generated default keys (`~/.ilo/receipt.key`)
 must use `0600` permissions, never leak into `receipt.json` or logs, and verify
 source SHA-256, canonical AST artefact SHA-256, shadow test digest, policy
-digest, and constant-time HMAC-SHA256 (`ILO-R702` on any tamper or wrong key).
+digest, HMAC-bound `engines_verified`, and constant-time HMAC-SHA256 (`ILO-R702`
+on any tamper or wrong key), while remaining backward compatible with v26.9
+receipts.
+
+## ORACLE-1: Cross-Engine Dual-Oracle Verification (`--cross-engine` / `ILO-R703`)
+
+- Covers: `src/cross_engine.rs`, `src/receipt.rs`, `src/diagnostic/registry.rs`
+- Required tests: `tests/v26_10_cross_engine_receipts.rs`
+- Verified by: [v26_10_cross_engine_receipts.rs](../tests/v26_10_cross_engine_receipts.rs)
+
+`ilo check --cross-engine` must evaluate every shadow `test` block across both
+the tree interpreter (`interp`) and bytecode VM (`vm`), plus Cranelift JIT
+(`jit`) when compiled and eligible, comparing exact pass/fail outcomes,
+returned `Value`s, and runtime error tags fail-closed. Any divergence must exit
+non-zero, emit a structured JSON `ILO-R703` (`engine-disagreement`) diagnostic
+with the exact diff and test name, and refuse to mint a verification receipt.
+
+## MCP-1: Zero-Docker `ilo_sandbox_run` MCP Sandbox & Receipt Boundary
+
+- Covers: `src/mcp_sandbox.rs`
+- Required tests: `tests/v26_10_mcp_sandbox.rs`
+- Verified by: [v26_10_mcp_sandbox.rs](../tests/v26_10_mcp_sandbox.rs)
+
+`ilo mcp` must advertise and serve `ilo_sandbox_run` over stdio JSON-RPC 2.0
+using isolated child subprocesses (zero Docker) with `--sandbox` always active
+(all `allow_*` capabilities default `false`), `--strict` default `true`,
+deterministic `--max-steps` budget (default `100000`, `ILO-R018` fail-closed),
+optional `--cross-engine` shadow tests, `#observe` capture, and external-key
+HMAC receipt generation refusing in-project `key_path` fail-closed (`ILO-R701`).
 
 ## OBS-1: CLI-Visible `#observe` & CI-Executed Doc Tests
 

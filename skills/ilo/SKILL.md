@@ -156,13 +156,16 @@ On first run in a directory containing `.claude/skills/` or `.pi/agent/skills/`,
 
 ## ilo mcp
 
-`ilo mcp` runs as an MCP server (JSON-RPC 2.0 over stdio), exposing 6 typed tools: `check`, `run`, `explain`, `constrain`, `fix`, `skill`. Any agent harness can add ilo as an MCP server: `{"mcpServers":{"ilo":{"command":"ilo","args":["mcp"]}}}`.
+`ilo mcp` runs as an MCP server (JSON-RPC 2.0 over stdio), exposing 7 typed tools: `check`, `run`, `explain`, `constrain`, `fix`, `skill`, and `ilo_sandbox_run`. Any agent harness can add ilo as an MCP server: `{"mcpServers":{"ilo":{"command":"ilo","args":["mcp"]}}}`.
 
-## Hardening: `--strict`, `--sandbox`, Receipts, `#observe`, and Doc Tests
+- **Zero-Docker `ilo_sandbox_run`**: executes `code` in an isolated subprocess enforcing `--sandbox` (all `allow_fs` / `allow_env` / `allow_http` / `allow_net` / `allow_io` default `false`), `strict: true` (default), `max_steps: 100000` (default, aborts fail-closed with `ILO-R018`), optional `cross_engine: true` dual-oracle shadow tests, `#observe` capture, and optional external-key HMAC receipts (`receipt_path` / `key_path`, refusing in-project keys fail-closed with `ILO-R701`). Returns structured JSON (`ok`, `exit_code`, `stdout`, `observations`, `tests_passed`, `engines_verified`, `diagnostics`, `receipt`, `receipt_path`).
+
+## Hardening: `--strict`, `--sandbox`, `--cross-engine`, Receipts, `#observe`, and Doc Tests
 
 - **Blocking verification (`--strict`)**: `ilo check --strict <file.@>` and `ilo run --strict <file.@>` fail closed on `ILO-W030` (`req`/`ens` contracts), `ILO-W051` (undeclared `/http /fs /io /net /ml /time /rand` effect sigils), and `ILO-W060` (unhandled `R` Result values discarded or ignored without `?{^e:...}`, `!`, `>>`, or `default-on-err`).
 - **Fail-closed sandbox (`--sandbox` / `--allow-*` / `--max-steps`)**: passing `--sandbox` or any `--allow-*` flag (`--allow-fs`, `--allow-env`, `--allow-http`, `--allow-net`, `--allow-io`, `--allow-read`, `--allow-write`, `--allow-run`) denies all unmentioned side effects across VM, interpreter, and tree-bridge builtins (`rd`, `rdl`, `rdjl`, `wr`, `wrl`, `env`, `env-or`, `get`, `pst`, `rdin`). `--max-steps <n>` aborts runaway loops deterministically with `ILO-R018`.
-- **External-key HMAC receipts**: `ilo check <file.@> --strict --sandbox --receipt receipt.json` signs a receipt only on exit 0; `ilo receipt verify receipt.json [--file <file.@>] [--key <keyfile>]` validates source SHA-256, AST digest, shadow-test digest, policy digest, and constant-time HMAC-SHA256. Keys resolve from `--key` > `$ILO_RECEIPT_KEY` > `~/.ilo/receipt.key` (`0600`) and MUST live outside the project/repo (`ILO-R701`).
+- **Cross-engine dual-oracle (`--cross-engine` / `ILO-R703`)**: `ilo check --cross-engine <file.@> [--strict] [--receipt receipt.json]` runs every shadow `test` block independently across `interp`, `vm`, and eligible Cranelift `jit`, comparing exact outcomes, `Value`s, and error tags fail-closed. Any divergence emits structured JSON `ILO-R703` (`engine-disagreement`) with the exact diff, exits non-zero, and refuses to mint a receipt. Passing runs bind `engines_verified` (e.g. `["interp","vm"]` or `["interp","vm","jit"]`) into the HMAC receipt payload.
+- **External-key HMAC receipts**: `ilo check <file.@> --strict --sandbox [--cross-engine] --receipt receipt.json` signs a receipt only on exit 0; `ilo receipt verify receipt.json [--file <file.@>] [--key <keyfile>]` validates source SHA-256, AST digest, shadow-test digest, policy digest, HMAC-bound `engines_verified`, and constant-time HMAC-SHA256. Keys resolve from `--key` > `$ILO_RECEIPT_KEY` > `~/.ilo/receipt.key` (`0600`) and MUST live outside the project/repo (`ILO-R701`).
 - **CLI-visible `#observe`**: `#observe "label" expr` or `#observe expr` passes its value through transparently and emits `{"kind":"observe","label":...,"value":...,"line":...}` in `ilo run --json` and `ilo check --json` shadow tests:
 
 ```ilo
