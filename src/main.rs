@@ -285,7 +285,11 @@ fn skill_show_cmd(name: &str, as_json: bool) -> i32 {
 /// `.@` is the canonical extension from 0.13.0 onwards; `.ilo` is retained
 /// for backward compatibility but nudges users toward the shorter form.
 fn maybe_warn_ilo_ext(source_arg: &str) {
-    if source_arg.ends_with(".ilo") && std::env::var_os("ILO_NO_EXT_HINT").is_none() {
+    use std::io::IsTerminal;
+    if source_arg.ends_with(".ilo")
+        && std::env::var_os("ILO_NO_EXT_HINT").is_none()
+        && std::io::stderr().is_terminal()
+    {
         eprintln!(
             "hint: .ilo extension is deprecated; rename to .@ \
              (saves 1 token/filename on LLM tokenisers)"
@@ -7065,11 +7069,7 @@ fn program_result_should_suppress(program: &ast::Program, func_name: Option<&str
         ast::Stmt::Expr(ast::Expr::Ok(inner) | ast::Expr::Err(inner))
             if matches!(inner.as_ref(), ast::Expr::Literal(ast::Literal::Text(_)))
     );
-    if tail_is_wrapped_string_literal && body_has_top_level_prnt(body) {
-        return true;
-    }
-
-    false
+    tail_is_wrapped_string_literal && body_has_top_level_prnt(body)
 }
 
 /// True when at least one *unconditional* top-level statement of the entry

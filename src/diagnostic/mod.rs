@@ -190,11 +190,9 @@ use crate::ast::SourceMap;
 /// that replaces the primary span with X.
 fn derive_typo_rename(d: &Diagnostic, source: &str) -> Option<FixPlan> {
     let hint = d.suggestion.as_deref()?;
-    // Match: did you mean 'X'?
-    let after = hint
-        .strip_prefix("did you mean '")?
-        .strip_suffix("'?")?
-        .to_string();
+    // Match: did you mean 'X'? (optionally followed by extra guidance text)
+    let rest = hint.strip_prefix("did you mean '")?;
+    let after = rest.split_once("'?")?.0.to_string();
 
     let span = d.labels.iter().find(|l| l.is_primary).map(|l| l.span)?;
     if span.start >= source.len() || span.end > source.len() || span.start >= span.end {
