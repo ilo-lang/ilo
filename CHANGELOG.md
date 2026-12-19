@@ -2,6 +2,21 @@
 
 For the release process and tag conventions, see [RELEASING.md](RELEASING.md).
 
+## 26.10 — 2026-12
+
+Cross-engine dual-oracle verification (`--cross-engine`, `ILO-R703`), zero-Docker `ilo_sandbox_run` inside `ilo mcp`, and CI/release pipeline fixes.
+
+### Added
+- **Cross-engine dual-oracle check (`ilo check --cross-engine`, `src/cross_engine.rs`):** runs every shadow `test` block across both the tree interpreter (`interp`) and bytecode VM (`vm`) plus eligible Cranelift JIT (`jit`), comparing exact values and error tags fail-closed. Any divergence emits structured `ILO-R703` (`engine-disagreement`) and refuses to mint a receipt.
+- **HMAC-bound `engines_verified` in `Receipt` (`src/receipt.rs`):** binds verified engines into the external-key HMAC-SHA256 signing payload (backward-compatible with `v26.9` receipts; tampering fails closed with `ILO-R702`).
+- **Zero-Docker `ilo_sandbox_run` tool inside `ilo mcp` (`src/mcp_sandbox.rs`):** runs `.@` programs in milliseconds with `--sandbox` always enforced, default `strict: true`, granular `allow_*` capability flags, `max_steps` cap, `#observe` capture, `stdout` capture, and external-key HMAC receipts (`ILO-R701` refusal on in-project keys).
+- **Updated invariants & Agent Skill:** added `ORACLE-1` and `MCP-1` to `engineering/invariants.md` and documented `--cross-engine` and `ilo_sandbox_run` in `skills/ilo/SKILL.md`.
+
+### Fixed
+- Suppressed `.ilo` deprecation stderr hint inside `ilo test` subprocesses (`ILO_NO_EXT_HINT=1`) so `-- err:` assertions match cleanly (`tests/cli_test_cmd.rs::test_handles_err_assertion`).
+- Added `assets` to `sparse-checkout` in `.github/workflows/release.yml` so `assets/wasi-adapter/wasi_snapshot_preview1.reactor.wasm` is present in native and WASM release builds.
+- Resolved `cargo fmt` and `cargo clippy --workspace --all-targets -- -D warnings` issues and updated `scripts/check-skill-tokens.ilo` caps for `v26.10` skill documentation.
+
 ## 26.9 — 2026-12
 
 Fail-closed verification hardening, runtime capability sandboxing, external-key HMAC receipts, CLI `#observe`, CI-executed markdown doc tests, and a base-commit CI invariant gate.
