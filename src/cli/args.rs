@@ -143,6 +143,38 @@ pub enum Cmd {
 
     /// Run as an MCP server (JSON-RPC 2.0 over stdio).
     Mcp,
+
+    /// Verify external-key HMAC verification receipts (`ilo receipt verify`).
+    Receipt(ReceiptArgs),
+}
+
+// ── Receipt ───────────────────────────────────────────────────────────────────
+
+#[derive(Args, Debug)]
+pub struct ReceiptArgs {
+    #[command(subcommand)]
+    pub cmd: ReceiptCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ReceiptCmd {
+    /// Verify a signed `receipt.json` against an external HMAC key and source file.
+    Verify(ReceiptVerifyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ReceiptVerifyArgs {
+    /// Path to `receipt.json`.
+    pub receipt: String,
+
+    /// Optional override path to the target source file (defaults to `source_path` in receipt).
+    #[arg(long = "file", value_name = "FILE")]
+    pub file: Option<String>,
+
+    /// Path to external HMAC key file (must reside outside the project/repo directory).
+    /// Overrides `$ILO_RECEIPT_KEY` and `~/.ilo/receipt.key`.
+    #[arg(long = "key", value_name = "KEYFILE")]
+    pub key: Option<String>,
 }
 
 // ── Fix ─────────────────────────────────────────────────────────────────────
@@ -631,6 +663,16 @@ pub struct CheckArgs {
         default_missing_value = "*"
     )]
     pub allow_env: Option<String>,
+
+    /// Write an HMAC-signed verification receipt to `<PATH>` when `ilo check`
+    /// and all shadow tests pass with exit code 0.
+    #[arg(long = "receipt", value_name = "PATH")]
+    pub receipt: Option<String>,
+
+    /// External HMAC key file for `--receipt` (must reside outside the project
+    /// directory; overrides `$ILO_RECEIPT_KEY` and `~/.ilo/receipt.key`).
+    #[arg(long = "key", value_name = "KEYFILE")]
+    pub key: Option<String>,
 }
 
 // ── Test ───────────────────────────────────────────────────────────────────────

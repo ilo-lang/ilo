@@ -4470,7 +4470,16 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
                 c.allow_write.as_deref(),
                 c.allow_run.as_deref(),
             );
-            check_cmd(&c.source, mode, explicit_json, c.strict, c.show_effects, caps)
+            check_cmd(
+                &c.source,
+                mode,
+                explicit_json,
+                c.strict,
+                c.show_effects,
+                caps,
+                c.receipt.as_deref(),
+                c.key.as_deref(),
+            )
         }
         Some(cli::Cmd::Explain(e)) => {
             let as_json = cli.global.explicit_json();
@@ -4543,6 +4552,9 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
         Some(cli::Cmd::Constrain(c)) => constrain_cmd(c),
         Some(cli::Cmd::Fix(f)) => fix_cmd(&f.source, f.write, cli.global.output_mode()),
         Some(cli::Cmd::Mcp) => mcp_cmd(),
+        Some(cli::Cmd::Receipt(r)) => match r.cmd {
+            cli::args::ReceiptCmd::Verify(v) => receipt_verify_cmd(v),
+        },
 
         Some(cli::Cmd::Version) => version_cmd(cli.global.explicit_json()),
         Some(cli::Cmd::Add(a)) => std::process::exit(ilo::pkg::cmd_add(&a.package)),
@@ -5314,6 +5326,7 @@ fn fix_cmd(source_arg: &str, write: bool, mode: OutputMode) -> i32 {
     if remaining > 0 || post_had_errors { 1 } else { 0 }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_cmd(
     source_arg: &str,
     mode: OutputMode,
@@ -5321,6 +5334,8 @@ fn check_cmd(
     strict: bool,
     show_effects: bool,
     caps: Arc<Caps>,
+    receipt_out: Option<&str>,
+    key_path: Option<&str>,
 ) -> i32 {
     // Read source from file or treat as inline code.
     let (source, is_file) = if std::path::Path::new(source_arg).is_file() {
@@ -5462,6 +5477,8 @@ fn check_cmd(
     // running tests on a broken program). Each `ok f args expected` and
     // `err f args expected_err` assertion is evaluated by calling the
     // function through the tree interpreter and comparing the result.
+    let mut tests_passed: usize = 0;
+    let mut test_transcript: Vec<serde_json::Value> = Vec::new();
     if !had_errors {
         for d in &program.declarations {
             let ast::Decl::Test { fn_name, assertions, .. } = d else {
@@ -5503,6 +5520,15 @@ fn check_cmd(
                                             mode,
                                         );
                                         had_errors = true;
+                                    } else {
+                                        tests_passed += 1;
+                                        test_transcript.push(serde_json::json!({
+                                            "test": fn_name,
+                                            "fn": afn,
+                                            "args": arg_desc,
+                                            "kind": "err",
+                                            "expected": format_literal(expected_lit),
+                                        }));
                                     }
                                 }
                                 _ => {
@@ -5534,6 +5560,15 @@ fn check_cmd(
                                     mode,
                                 );
                                 had_errors = true;
+                            } else {
+                                tests_passed += 1;
+                                test_transcript.push(serde_json::json!({
+                                    "test": fn_name,
+                                    "fn": afn,
+                                    "args": arg_desc,
+                                    "kind": "ok",
+                                    "expected": format_literal(expected_lit),
+                                }));
                             }
                         }
                     }
@@ -5557,9 +5592,89 @@ fn check_cmd(
     }
 
     if had_errors || (strict && had_warnings) {
-        1
-    } else {
-        0
+        return 1;
+    }
+
+    // Mint HMAC-signed receipt ONLY when check + shadow tests passed cleanly.
+    if let Some(receipt_path) = receipt_out {
+        if !is_file {
+            let d = Diagnostic::error(
+                "--receipt requires a source file path (inline code cannot be receipt-signed)"
+                    .to_string(),
+            )
+            .with_code("ILO-R702");
+            report_diagnostic(&d, mode);
+            return 1;
+        }
+        let source_bytes = match std::fs::read(source_arg) {
+            Ok(b) => b,
+            Err(e) => {
+                let d = Diagnostic::error(format!(
+                    "failed to read source file '{}' for receipt: {}",
+                    source_arg, e
+                ))
+                .with_code("ILO-R702");
+                report_diagnostic(&d, mode);
+                return 1;
+            }
+        };
+        let input = ilo::receipt::ReceiptInput {
+            source_path: std::path::Path::new(source_arg),
+            source_bytes: &source_bytes,
+            program: &program,
+            tests_passed,
+            test_transcript: &test_transcript,
+            caps: caps.as_ref(),
+            max_steps: ilo::runtime_guard::max_steps(),
+            strict_mode: strict,
+        };
+        if let Err(e) = ilo::receipt::sign_and_write_receipt(
+            &input,
+            std::path::Path::new(receipt_path),
+            key_path.map(std::path::Path::new),
+        ) {
+            let d = Diagnostic::error(e.message).with_code(e.code);
+            report_diagnostic(&d, mode);
+            return 1;
+        }
+    }
+
+    0
+}
+
+fn receipt_verify_cmd(v: cli::args::ReceiptVerifyArgs) -> i32 {
+    match ilo::receipt::verify_receipt_file(
+        std::path::Path::new(&v.receipt),
+        v.file.as_deref().map(std::path::Path::new),
+        v.key.as_deref().map(std::path::Path::new),
+    ) {
+        Ok(r) => {
+            let out = serde_json::json!({
+                "ok": true,
+                "schema_version": r.schema_version,
+                "ilo_version": r.ilo_version,
+                "source_path": r.source_path,
+                "source_sha256": r.source_sha256,
+                "artefact_sha256": r.artefact_sha256,
+                "tests_passed": r.tests_passed,
+                "tests_digest": r.tests_digest,
+                "policy_digest": r.policy_digest,
+                "strict_mode": r.strict_mode,
+                "timestamp_utc": r.timestamp_utc,
+            });
+            println!("{out}");
+            0
+        }
+        Err(e) => {
+            let out = serde_json::json!({
+                "ok": false,
+                "code": e.code,
+                "error": e.message,
+            });
+            println!("{out}");
+            eprintln!("error[{}]: {}", e.code, e.message);
+            1
+        }
     }
 }
 

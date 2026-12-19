@@ -2021,6 +2021,36 @@ or `--allow-*` capability policy did not grant permission for that target.
 "#,
     },
     ErrorEntry {
+        code: "ILO-R701",
+        phase: Phase::Runtime,
+        short: "refusing receipt HMAC key stored inside project directory",
+        long: r#"## ILO-R701: refusing receipt HMAC key stored inside project directory
+
+An HMAC receipt signing or verification key must live outside the target
+project and git repository directory (for example `~/.ilo/receipt.key` with
+`0600` permissions, or `$ILO_RECEIPT_KEY` pointing outside the repo).
+
+Storing the HMAC key inside the project would allow an untrusted agent or
+PR to forge verification receipts for modified code. `ilo` fails closed on
+both signing (`ilo check --receipt`) and verification (`ilo receipt verify`).
+"#,
+    },
+    ErrorEntry {
+        code: "ILO-R702",
+        phase: Phase::Runtime,
+        short: "receipt verification failed (tamper, hash mismatch, or wrong key)",
+        long: r#"## ILO-R702: receipt verification failed
+
+`ilo receipt verify` failed closed because the receipt could not be
+authenticated against the external HMAC key and current source file.
+
+Common causes:
+- Source file modified after signing (`source_sha256` or `artefact_sha256` mismatch).
+- `receipt.json` edited after signing (HMAC-SHA256 mismatch or unknown field).
+- Wrong `--key` / `$ILO_RECEIPT_KEY` supplied for verification.
+"#,
+    },
+    ErrorEntry {
         code: "ILO-R026",
         phase: Phase::Runtime,
         short: "panic-unwrap on Err / nil",
