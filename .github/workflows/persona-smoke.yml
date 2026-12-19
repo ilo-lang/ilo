@@ -20,6 +20,10 @@ on:
         description: 'Record a fresh baseline (writes bench/persona-smoke-baseline.json and opens a PR)'
         type: boolean
         default: false
+      run_llm_smoke:
+        description: 'Run paid Anthropic Haiku persona smoke suite against baseline (manual dispatch only)'
+        type: boolean
+        default: true
 
 jobs:
   persona-smoke:
@@ -78,9 +82,9 @@ jobs:
             --base main \
             --head "$BRANCH"
 
-      # ── Regression comparison path (PR / push) ─────────────────────────────
+      # ── Regression comparison path (manual dispatch only; $0 on push/PR) ───
       - name: Run persona smoke set and compare against baseline
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.record_baseline) }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.record_baseline && inputs.run_llm_smoke }}
         run: python3 scripts/persona-smoke.py
 
       - name: Upload smoke results

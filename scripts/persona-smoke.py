@@ -200,7 +200,7 @@ def call_haiku(system: str, user: str, api_key: str) -> tuple[str, int]:
     import urllib.request
 
     payload = json.dumps({
-        "model": "claude-haiku-4-5",
+        "model": os.environ.get("ANTHROPIC_MODEL", "claude-haiku-4-5"),
         "max_tokens": 1024,
         "system": system,
         "messages": [{"role": "user", "content": user}],
