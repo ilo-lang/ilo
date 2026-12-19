@@ -9328,8 +9328,8 @@ impl<'a> VM<'a> {
             if ip >= code.len() {
                 // Safety: should not happen with explicit RET, but handle gracefully
                 let result = NanVal::nil();
-                for i in base..self.stack.len() {
-                    self.stack[i].drop_rc();
+                for slot in self.stack.iter().skip(base) {
+                    slot.drop_rc();
                 }
                 self.stack.truncate(base);
                 self.frames.pop();

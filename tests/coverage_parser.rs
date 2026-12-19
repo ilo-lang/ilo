@@ -169,7 +169,10 @@ fn fld_as_decl_name() {
 
 #[test]
 fn builtin_as_decl_name() {
-    fail_code("map=5", "ILO-P011");
+    // Builtin names (like `map`) are allowed as value bindings (shadowing the
+    // builtin in value position); declaring a function with a builtin name
+    // remains ILO-P011 (pinned by `builtin_as_fn_name`).
+    ok("map=5");
 }
 
 #[test]
@@ -458,7 +461,10 @@ fn stmt_cnt_in_loop() {
 
 #[test]
 fn stmt_builtin_let_rejected() {
-    fail_code("f>n;flat=5;flat", "ILO-P011");
+    // Builtin names (like `flat`) are allowed as local value bindings (shadowing
+    // the builtin in value position); reserved keywords (`var`, `fld`, `cnt`)
+    // remain ILO-P011.
+    ok("f>n;flat=5;flat");
 }
 
 #[test]
