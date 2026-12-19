@@ -2553,7 +2553,8 @@ fn mcp_cmd() -> i32 {
                                 },
                                 "required": ["action"]
                             }
-                        }
+                        },
+                        ilo::mcp_sandbox::tool_schema()
                     ]
                 }
             }),
@@ -2575,7 +2576,12 @@ fn mcp_cmd() -> i32 {
             })
         };
 
-        println!("{}", serde_json::to_string(&response).unwrap_or_else(|_| "{\"error\":\"serialization failed\"}".into()));
+        println!(
+            "{}",
+            serde_json::to_string(&response)
+                .unwrap_or_else(|_| "{\"error\":\"serialization failed\"}".into())
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
     }
     0
 }
@@ -2583,6 +2589,10 @@ fn mcp_cmd() -> i32 {
 /// Handle a single MCP tool call. Returns the tool result as JSON-RPC content.
 fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
     match name {
+        "ilo_sandbox_run" => {
+            let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("ilo"));
+            ilo::mcp_sandbox::execute_sandbox_run(args, &exe)
+        }
         "check" => {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let (diags, _) = run_check_internal(source);

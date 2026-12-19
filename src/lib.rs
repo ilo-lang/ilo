@@ -27,6 +27,7 @@ pub mod hir;
 #[doc(hidden)]
 pub mod interpreter;
 pub mod lexer;
+pub mod mcp_sandbox;
 pub mod parser;
 pub mod pkg;
 pub mod receipt;
