@@ -68,6 +68,10 @@ pub fn render(d: &Diagnostic) -> String {
         obj["fix_plan"] = serialize_fix_plan(plan);
     }
 
+    if let Some(details) = &d.details {
+        obj["details"] = details.clone();
+    }
+
     serde_json::to_string(&obj).unwrap_or_else(|_| {
         r#"{"severity":"error","message":"internal error serializing diagnostic"}"#.to_string()
     })

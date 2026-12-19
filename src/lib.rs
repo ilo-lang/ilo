@@ -8,6 +8,7 @@ pub mod caps;
 pub mod cli_parse;
 pub mod codegen;
 pub mod constrain;
+pub mod cross_engine;
 pub mod diagnostic;
 pub mod doc_test;
 pub mod graph;

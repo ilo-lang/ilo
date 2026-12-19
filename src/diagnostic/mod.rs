@@ -58,6 +58,9 @@ pub struct Diagnostic {
     /// Structured fix plan (Zero-style).  Present on diagnostics where the
     /// fix is a mechanical text replacement that an agent can apply blindly.
     pub fix_plan: Option<FixPlan>,
+    /// Optional machine-readable structured details payload (e.g. exact
+    /// cross-engine diff for `ILO-R703`).
+    pub details: Option<serde_json::Value>,
 }
 
 impl Diagnostic {
@@ -72,6 +75,7 @@ impl Diagnostic {
             source: None,
             path: None,
             fix_plan: None,
+            details: None,
         }
     }
 
@@ -86,6 +90,7 @@ impl Diagnostic {
             source: None,
             path: None,
             fix_plan: None,
+            details: None,
         }
     }
 
@@ -135,6 +140,11 @@ impl Diagnostic {
 
     pub fn with_fix_plan(mut self, plan: FixPlan) -> Self {
         self.fix_plan = Some(plan);
+        self
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
         self
     }
 

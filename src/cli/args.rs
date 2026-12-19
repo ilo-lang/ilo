@@ -673,6 +673,19 @@ pub struct CheckArgs {
     /// directory; overrides `$ILO_RECEIPT_KEY` and `~/.ilo/receipt.key`).
     #[arg(long = "key", value_name = "KEYFILE")]
     pub key: Option<String>,
+
+    /// Execute every shadow `test` block across multiple engines (tree
+    /// interpreter, bytecode VM, and Cranelift JIT when eligible) and fail
+    /// closed with `ILO-R703` on any divergence. Records `engines_verified`
+    /// in `--receipt` output.
+    #[arg(long = "cross-engine")]
+    pub cross_engine: bool,
+
+    /// Internal structured JSON summary output path used by `ilo mcp`
+    /// (`ilo_sandbox_run`) to collect `tests_passed`, `engines_verified`,
+    /// `test_transcript`, and `observations` without altering `--json` stdout.
+    #[arg(long = "summary-out", hide = true, value_name = "PATH")]
+    pub summary_out: Option<String>,
 }
 
 // ── Test ───────────────────────────────────────────────────────────────────────

@@ -109,6 +109,17 @@ pub fn install(max_runtime: Duration, max_output_bytes: u64, mode: AbortMode) {
     }
 }
 
+/// Configure the output formatting mode used if [`abort_with`] fires.
+pub fn set_abort_mode(mode: AbortMode) {
+    OUTPUT_MODE.store(
+        match mode {
+            AbortMode::Text => 0,
+            AbortMode::Json => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
 /// Configure a deterministic execution step budget (`--max-steps <n>`).
 /// Passing `0` disables the step budget. Resets the current step counter.
 pub fn set_max_steps(max_steps: u64) {

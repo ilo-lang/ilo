@@ -8,8 +8,9 @@
 //! - Keys are never printed, logged, or embedded in `receipt.json`.
 //! - Receipts bind `schema_version`, `ilo_version`, `source_path`, `source_sha256`,
 //!   `artefact_sha256`, `tests_passed`, `tests_digest`, `policy_digest`,
-//!   `strict_mode`, and `timestamp_utc` under HMAC-SHA256 over canonical
-//!   key-sorted JSON, verified in constant time via `subtle::ConstantTimeEq`.
+//!   `strict_mode`, `engines_verified` (when present), and `timestamp_utc` under
+//!   HMAC-SHA256 over canonical key-sorted JSON, verified in constant time via
+//!   `subtle::ConstantTimeEq`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -75,6 +76,8 @@ pub struct Receipt {
     pub tests_digest: String,
     pub policy_digest: String,
     pub strict_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engines_verified: Vec<String>,
     pub timestamp_utc: String,
     pub hmac_sha256: String,
 }
@@ -89,6 +92,7 @@ pub struct ReceiptInput<'a> {
     pub caps: &'a Caps,
     pub max_steps: u64,
     pub strict_mode: bool,
+    pub engines_verified: &'a [String],
 }
 
 /// Deterministic canonical JSON encoder (recursively sorts all object keys).
@@ -197,19 +201,50 @@ pub fn compute_tests_digest(program: &ast::Program, transcript: &[Value]) -> Str
 }
 
 /// Canonical payload JSON value excluding `hmac_sha256`.
+///
+/// `engines_verified` is included whenever non-empty, which binds it into the
+/// HMAC-SHA256 signature for all new receipts while preserving backward
+/// compatibility with legacy v26.9 receipts that predated the field.
 fn payload_value(receipt: &Receipt) -> Value {
-    serde_json::json!({
-        "artefact_sha256": receipt.artefact_sha256,
-        "ilo_version": receipt.ilo_version,
-        "policy_digest": receipt.policy_digest,
-        "schema_version": receipt.schema_version,
-        "source_path": receipt.source_path,
-        "source_sha256": receipt.source_sha256,
-        "strict_mode": receipt.strict_mode,
-        "tests_digest": receipt.tests_digest,
-        "tests_passed": receipt.tests_passed,
-        "timestamp_utc": receipt.timestamp_utc,
-    })
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "artefact_sha256".into(),
+        Value::from(receipt.artefact_sha256.clone()),
+    );
+    if !receipt.engines_verified.is_empty() {
+        map.insert(
+            "engines_verified".into(),
+            serde_json::json!(receipt.engines_verified),
+        );
+    }
+    map.insert(
+        "ilo_version".into(),
+        Value::from(receipt.ilo_version.clone()),
+    );
+    map.insert(
+        "policy_digest".into(),
+        Value::from(receipt.policy_digest.clone()),
+    );
+    map.insert("schema_version".into(), Value::from(receipt.schema_version));
+    map.insert(
+        "source_path".into(),
+        Value::from(receipt.source_path.clone()),
+    );
+    map.insert(
+        "source_sha256".into(),
+        Value::from(receipt.source_sha256.clone()),
+    );
+    map.insert("strict_mode".into(), Value::from(receipt.strict_mode));
+    map.insert(
+        "tests_digest".into(),
+        Value::from(receipt.tests_digest.clone()),
+    );
+    map.insert("tests_passed".into(), Value::from(receipt.tests_passed));
+    map.insert(
+        "timestamp_utc".into(),
+        Value::from(receipt.timestamp_utc.clone()),
+    );
+    Value::Object(map)
 }
 
 /// Compute HMAC-SHA256 (lowercase hex) over canonical sorted JSON of payload fields.
@@ -316,6 +351,17 @@ pub fn enforce_external_key_boundary(
     key_path: &Path,
     target_source: Option<&Path>,
 ) -> Result<(), ReceiptError> {
+    enforce_external_key_boundary_with_extra_root(key_path, target_source, None)
+}
+
+/// Same as [`enforce_external_key_boundary`], with an optional additional
+/// forbidden workspace root (used by `ilo_sandbox_run` to refuse keys inside
+/// the caller's working directory even when it is not a git repository).
+pub fn enforce_external_key_boundary_with_extra_root(
+    key_path: &Path,
+    target_source: Option<&Path>,
+    extra_forbidden_root: Option<&Path>,
+) -> Result<(), ReceiptError> {
     let key_norm = resolve_path_best_effort(key_path);
 
     let mut forbidden_roots: Vec<(&str, PathBuf)> = Vec::new();
@@ -332,6 +378,13 @@ pub fn enforce_external_key_boundary(
         let cwd_norm = resolve_path_best_effort(&cwd);
         if let Some(git_root) = find_git_root(&cwd_norm) {
             forbidden_roots.push(("current git repository root", git_root));
+        }
+    }
+    if let Some(extra) = extra_forbidden_root {
+        let extra_norm = resolve_path_best_effort(extra);
+        let temp_norm = resolve_path_best_effort(&std::env::temp_dir());
+        if extra_norm.parent().is_some() && extra_norm != temp_norm {
+            forbidden_roots.push(("workspace directory", extra_norm));
         }
     }
 
@@ -466,13 +519,13 @@ fn create_default_key(key_path: &Path) -> Result<Vec<u8>, ReceiptError> {
 
 // ── Sign & Verify API ─────────────────────────────────────────────────────────
 
-/// Sign and write a verification receipt for a passing `ilo check` run.
-pub fn sign_and_write_receipt(
+/// Sign a verification receipt in memory without writing it to disk.
+pub fn sign_receipt_in_memory(
     input: &ReceiptInput<'_>,
-    receipt_out_path: &Path,
     explicit_key: Option<&Path>,
+    allow_autogen_default: bool,
 ) -> Result<Receipt, ReceiptError> {
-    let key_bytes = load_key_bytes(explicit_key, Some(input.source_path), true)?;
+    let key_bytes = load_key_bytes(explicit_key, Some(input.source_path), allow_autogen_default)?;
 
     let source_sha256 = sha256_hex(input.source_bytes);
     let source_str = std::str::from_utf8(input.source_bytes).map_err(|e| {
@@ -493,12 +546,23 @@ pub fn sign_and_write_receipt(
         tests_digest,
         policy_digest,
         strict_mode: input.strict_mode,
+        engines_verified: input.engines_verified.to_vec(),
         timestamp_utc,
         hmac_sha256: String::new(),
     };
 
     let payload = payload_value(&receipt);
     receipt.hmac_sha256 = compute_hmac(&key_bytes, &payload)?;
+    Ok(receipt)
+}
+
+/// Sign and write a verification receipt for a passing `ilo check` run.
+pub fn sign_and_write_receipt(
+    input: &ReceiptInput<'_>,
+    receipt_out_path: &Path,
+    explicit_key: Option<&Path>,
+) -> Result<Receipt, ReceiptError> {
+    let receipt = sign_receipt_in_memory(input, explicit_key, true)?;
 
     let pretty = serde_json::to_string_pretty(&receipt)
         .map_err(|e| ReceiptError::verify_failed(format!("failed to format receipt JSON: {e}")))?;
@@ -526,7 +590,7 @@ pub fn sign_and_write_receipt(
 ///
 /// Fails closed on ANY mismatch:
 /// - In-project key path (`ILO-R701`)
-/// - Malformed JSON, unknown fields, or unsupported `schema_version` (`ILO-R702`)
+/// - Malformed JSON, unknown fields, empty `engines_verified`, or unsupported `schema_version` (`ILO-R702`)
 /// - HMAC-SHA256 mismatch (constant-time compare) (`ILO-R702`)
 /// - Missing or tampered source file (`source_sha256` mismatch) (`ILO-R702`)
 /// - Parsed AST mismatch (`artefact_sha256` mismatch) (`ILO-R702`)
@@ -541,13 +605,22 @@ pub fn verify_receipt_file(
             receipt_path.display()
         ))
     })?;
-    let receipt: Receipt = serde_json::from_str(&raw)
+    let raw_val: Value = serde_json::from_str(&raw)
+        .map_err(|e| ReceiptError::verify_failed(format!("invalid receipt JSON: {e}")))?;
+    if let Some(ev) = raw_val.get("engines_verified")
+        && ev.as_array().is_some_and(|a| a.is_empty())
+    {
+        return Err(ReceiptError::verify_failed(
+            "receipt field 'engines_verified' cannot be empty".to_string(),
+        ));
+    }
+    let receipt: Receipt = serde_json::from_value(raw_val)
         .map_err(|e| ReceiptError::verify_failed(format!("invalid receipt JSON: {e}")))?;
 
-    if receipt.schema_version != RECEIPT_SCHEMA_VERSION {
+    if receipt.schema_version != 1 && receipt.schema_version != 2 {
         return Err(ReceiptError::verify_failed(format!(
-            "unsupported receipt schema_version {} (expected {})",
-            receipt.schema_version, RECEIPT_SCHEMA_VERSION
+            "unsupported receipt schema_version {} (expected 1 or 2)",
+            receipt.schema_version
         )));
     }
 
@@ -641,5 +714,71 @@ mod tests {
         fs::write(&ok_key, "a".repeat(32)).unwrap();
 
         assert!(enforce_external_key_boundary(&ok_key, Some(&src)).is_ok());
+    }
+
+    #[test]
+    fn engines_verified_is_bound_in_hmac_and_legacy_v26_9_receipt_verifies() {
+        let proj = TempDir::new().unwrap();
+        let key_dir = TempDir::new().unwrap();
+        let src = proj.path().join("app.@");
+        let src_text = "add a:n b:n>n;+a b\n";
+        fs::write(&src, src_text).unwrap();
+        let key_path = key_dir.path().join("ext.key");
+        fs::write(&key_path, "a".repeat(32)).unwrap();
+
+        let tokens = lexer::lex(src_text).unwrap();
+        let spans: Vec<(lexer::Token, ast::Span)> = tokens
+            .into_iter()
+            .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+            .collect();
+        let (mut prog, errs) = parser::parse(spans);
+        assert!(errs.is_empty());
+        ast::resolve_aliases(&mut prog);
+        ast::desugar_dot_var_index(&mut prog);
+
+        let caps = Caps::Permissive;
+        let engines = vec!["interp".to_string(), "vm".to_string()];
+        let receipt_path = proj.path().join("receipt.json");
+        let input = ReceiptInput {
+            source_path: &src,
+            source_bytes: src_text.as_bytes(),
+            program: &prog,
+            tests_passed: 1,
+            test_transcript: &[],
+            caps: &caps,
+            max_steps: 0,
+            strict_mode: true,
+            engines_verified: &engines,
+        };
+        let signed = sign_and_write_receipt(&input, &receipt_path, Some(&key_path)).unwrap();
+        assert_eq!(signed.engines_verified, engines);
+        assert!(verify_receipt_file(&receipt_path, None, Some(&key_path)).is_ok());
+
+        // Tampering engines_verified fails closed with ILO-R702.
+        let mut tampered: Value =
+            serde_json::from_str(&fs::read_to_string(&receipt_path).unwrap()).unwrap();
+        tampered["engines_verified"] = serde_json::json!(["interp", "vm", "jit"]);
+        fs::write(&receipt_path, serde_json::to_string_pretty(&tampered).unwrap()).unwrap();
+        let err = verify_receipt_file(&receipt_path, None, Some(&key_path)).unwrap_err();
+        assert_eq!(err.code, "ILO-R702");
+
+        // Legacy v26.9 receipt (without engines_verified field) still verifies cleanly.
+        let legacy_path = proj.path().join("legacy_receipt.json");
+        let empty_engines: Vec<String> = Vec::new();
+        let legacy_input = ReceiptInput {
+            engines_verified: &empty_engines,
+            ..input
+        };
+        sign_and_write_receipt(&legacy_input, &legacy_path, Some(&key_path)).unwrap();
+        let legacy_raw = fs::read_to_string(&legacy_path).unwrap();
+        assert!(!legacy_raw.contains("engines_verified"));
+        assert!(verify_receipt_file(&legacy_path, None, Some(&key_path)).is_ok());
+
+        // Injecting empty engines_verified into legacy receipt fails closed.
+        let mut bad_legacy: Value = serde_json::from_str(&legacy_raw).unwrap();
+        bad_legacy["engines_verified"] = serde_json::json!([]);
+        fs::write(&legacy_path, serde_json::to_string_pretty(&bad_legacy).unwrap()).unwrap();
+        let err2 = verify_receipt_file(&legacy_path, None, Some(&key_path)).unwrap_err();
+        assert_eq!(err2.code, "ILO-R702");
     }
 }

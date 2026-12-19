@@ -4456,6 +4456,11 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
         Some(cli::Cmd::Check(c)) => {
             let mode = cli.global.output_mode();
             let explicit_json = cli.global.explicit_json();
+            ilo::runtime_guard::set_abort_mode(if matches!(mode, OutputMode::Json) {
+                ilo::runtime_guard::AbortMode::Json
+            } else {
+                ilo::runtime_guard::AbortMode::Text
+            });
             if let Some(steps) = cli.global.max_steps {
                 ilo::runtime_guard::set_max_steps(steps);
             }
@@ -4479,6 +4484,8 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
                 caps,
                 c.receipt.as_deref(),
                 c.key.as_deref(),
+                c.cross_engine,
+                c.summary_out.as_deref(),
             )
         }
         Some(cli::Cmd::Explain(e)) => {
@@ -5336,6 +5343,8 @@ fn check_cmd(
     caps: Arc<Caps>,
     receipt_out: Option<&str>,
     key_path: Option<&str>,
+    cross_engine: bool,
+    summary_out: Option<&str>,
 ) -> i32 {
     // Read source from file or treat as inline code.
     let (source, is_file) = if std::path::Path::new(source_arg).is_file() {
@@ -5474,125 +5483,172 @@ fn check_cmd(
     }
 
     // Evaluate shadow test blocks — only if verify passed (no point
-    // running tests on a broken program). Each `ok f args expected` and
-    // `err f args expected_err` assertion is evaluated by calling the
-    // function through the tree interpreter and comparing the result.
+    // running tests on a broken program). When `--cross-engine` is set, run
+    // every assertion independently across tree interpreter (`interp`),
+    // bytecode VM (`vm`), and Cranelift JIT (`jit` when eligible) and fail
+    // closed with `ILO-R703` on any divergence.
     let mut tests_passed: usize = 0;
     let mut test_transcript: Vec<serde_json::Value> = Vec::new();
+    let mut engines_verified: Vec<String> = Vec::new();
+    let mut raw_observations: Vec<interpreter::ObserveRecord> = Vec::new();
     interpreter::clear_observations();
     if !had_errors {
-        for d in &program.declarations {
-            let ast::Decl::Test { fn_name, assertions, .. } = d else {
-                continue;
-            };
-            for assertion in assertions {
-                let (afn, args, is_err, expected_lit) = match assertion {
-                    ast::TestAssertion::Ok { fn_name, args, expected, .. } => {
-                        (fn_name, args, false, expected)
-                    }
-                    ast::TestAssertion::Err { fn_name, args, expected_err, .. } => {
-                        (fn_name, args, true, expected_err)
-                    }
+        if cross_engine {
+            let report = ilo::cross_engine::run_cross_engine_shadow_tests(
+                &program,
+                &source,
+                caps.clone(),
+            );
+            tests_passed = report.tests_passed;
+            test_transcript = report.test_transcript;
+            engines_verified = report.engines_verified;
+            raw_observations = report.observations;
+            for d in report.diagnostics {
+                report_diagnostic(&enrich(d), mode);
+            }
+            if report.had_errors {
+                had_errors = true;
+            }
+        } else {
+            for d in &program.declarations {
+                let ast::Decl::Test {
+                    fn_name,
+                    assertions,
+                    ..
+                } = d
+                else {
+                    continue;
                 };
-                let values: Vec<interpreter::Value> =
-                    args.iter().map(literal_to_value).collect();
-                let arg_desc: String = args
-                    .iter()
-                    .map(format_literal)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let call_desc = format!("{} {}", afn, arg_desc);
-                match interpreter::run_with_caps(&program, Some(afn.as_str()), values, caps.clone()) {
-                    Ok(result) => {
-                        if is_err {
-                            // Expected an error (^e) from the function.
-                            match &result {
-                                interpreter::Value::Err(inner) => {
-                                    let exp_val = literal_to_value(expected_lit);
-                                    if inner.as_ref() != &exp_val {
+                for assertion in assertions {
+                    let (afn, args, is_err, expected_lit) = match assertion {
+                        ast::TestAssertion::Ok {
+                            fn_name,
+                            args,
+                            expected,
+                            ..
+                        } => (fn_name, args, false, expected),
+                        ast::TestAssertion::Err {
+                            fn_name,
+                            args,
+                            expected_err,
+                            ..
+                        } => (fn_name, args, true, expected_err),
+                    };
+                    let values: Vec<interpreter::Value> =
+                        args.iter().map(literal_to_value).collect();
+                    let arg_desc: String = args
+                        .iter()
+                        .map(format_literal)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let call_desc = format!("{} {}", afn, arg_desc);
+                    match interpreter::run_with_caps(
+                        &program,
+                        Some(afn.as_str()),
+                        values,
+                        caps.clone(),
+                    ) {
+                        Ok(result) => {
+                            if is_err {
+                                // Expected an error (^e) from the function.
+                                match &result {
+                                    interpreter::Value::Err(inner) => {
+                                        let exp_val = literal_to_value(expected_lit);
+                                        if inner.as_ref() != &exp_val {
+                                            report_diagnostic(
+                                                &enrich(
+                                                    Diagnostic::error(format!(
+                                                        "test '{}': {} returned ^{}, expected ^{}",
+                                                        fn_name, call_desc, inner, exp_val
+                                                    ))
+                                                    .with_code("ILO-T050"),
+                                                ),
+                                                mode,
+                                            );
+                                            had_errors = true;
+                                        } else {
+                                            tests_passed += 1;
+                                            test_transcript.push(serde_json::json!({
+                                                "test": fn_name,
+                                                "fn": afn,
+                                                "args": arg_desc,
+                                                "kind": "err",
+                                                "expected": format_literal(expected_lit),
+                                            }));
+                                        }
+                                    }
+                                    _ => {
+                                        // Expected error but got Ok.
                                         report_diagnostic(
                                             &enrich(
                                                 Diagnostic::error(format!(
-                                                    "test '{}': {} returned ^{}, expected ^{}",
-                                                    fn_name, call_desc, inner, exp_val
+                                                    "test '{}': expected error ^{} but got {}",
+                                                    fn_name,
+                                                    format_literal(expected_lit),
+                                                    result
                                                 ))
                                                 .with_code("ILO-T050"),
                                             ),
                                             mode,
                                         );
                                         had_errors = true;
-                                    } else {
-                                        tests_passed += 1;
-                                        test_transcript.push(serde_json::json!({
-                                            "test": fn_name,
-                                            "fn": afn,
-                                            "args": arg_desc,
-                                            "kind": "err",
-                                            "expected": format_literal(expected_lit),
-                                        }));
                                     }
                                 }
-                                _ => {
-                                    // Expected error but got Ok.
+                            } else {
+                                let exp_val = literal_to_value(expected_lit);
+                                let actual_val = match &result {
+                                    interpreter::Value::Ok(inner) => inner.as_ref(),
+                                    other => other,
+                                };
+                                if actual_val != &exp_val {
                                     report_diagnostic(
                                         &enrich(
                                             Diagnostic::error(format!(
-                                                "test '{}': expected error ^{} but got {}",
-                                                fn_name, format_literal(expected_lit), result
+                                                "test '{}': {} returned {}, expected {}",
+                                                fn_name, call_desc, result, exp_val
                                             ))
                                             .with_code("ILO-T050"),
                                         ),
                                         mode,
                                     );
                                     had_errors = true;
+                                } else {
+                                    tests_passed += 1;
+                                    test_transcript.push(serde_json::json!({
+                                        "test": fn_name,
+                                        "fn": afn,
+                                        "args": arg_desc,
+                                        "kind": "ok",
+                                        "expected": format_literal(expected_lit),
+                                    }));
                                 }
                             }
-                        } else {
-                            let exp_val = literal_to_value(expected_lit);
-                            if &result != &exp_val {
-                                report_diagnostic(
-                                    &enrich(
-                                        Diagnostic::error(format!(
-                                            "test '{}': {} returned {}, expected {}",
-                                            fn_name, call_desc, result, exp_val
-                                        ))
-                                        .with_code("ILO-T050"),
-                                    ),
-                                    mode,
-                                );
-                                had_errors = true;
-                            } else {
-                                tests_passed += 1;
-                                test_transcript.push(serde_json::json!({
-                                    "test": fn_name,
-                                    "fn": afn,
-                                    "args": arg_desc,
-                                    "kind": "ok",
-                                    "expected": format_literal(expected_lit),
-                                }));
-                            }
+                        }
+                        Err(e) => {
+                            // Runtime error during test evaluation.
+                            report_diagnostic(
+                                &enrich(
+                                    Diagnostic::error(format!(
+                                        "test '{}': {} evaluation error: {}",
+                                        fn_name, call_desc, e
+                                    ))
+                                    .with_code("ILO-T050"),
+                                ),
+                                mode,
+                            );
+                            had_errors = true;
                         }
                     }
-                    Err(e) => {
-                        // Runtime error during test evaluation.
-                        report_diagnostic(
-                            &enrich(
-                                Diagnostic::error(format!(
-                                    "test '{}': {} evaluation error: {}",
-                                    fn_name, call_desc, e
-                                ))
-                                .with_code("ILO-T050"),
-                            ),
-                            mode,
-                        );
-                        had_errors = true;
-                    }
                 }
+            }
+            raw_observations = interpreter::take_observations();
+            if !had_errors {
+                engines_verified = vec!["interp".to_string()];
             }
         }
     }
 
-    let check_observations = observations_to_json(&source, &interpreter::take_observations());
+    let check_observations = observations_to_json(&source, &raw_observations);
     if !check_observations.is_empty() {
         if explicit_json || matches!(mode, OutputMode::Json) {
             for obs in &check_observations {
@@ -5608,6 +5664,23 @@ fn check_cmd(
                 );
             }
         }
+    }
+
+    if let Some(summary_path) = summary_out {
+        let summary_json = serde_json::json!({
+            "tests_passed": tests_passed,
+            "engines_verified": if had_errors || (strict && had_warnings) {
+                Vec::<String>::new()
+            } else {
+                engines_verified.clone()
+            },
+            "test_transcript": test_transcript,
+            "observations": check_observations,
+        });
+        let _ = std::fs::write(
+            summary_path,
+            serde_json::to_string(&summary_json).unwrap_or_default(),
+        );
     }
 
     if had_errors || (strict && had_warnings) {
@@ -5646,6 +5719,7 @@ fn check_cmd(
             caps: caps.as_ref(),
             max_steps: ilo::runtime_guard::max_steps(),
             strict_mode: strict,
+            engines_verified: &engines_verified,
         };
         if let Err(e) = ilo::receipt::sign_and_write_receipt(
             &input,
@@ -5679,6 +5753,7 @@ fn receipt_verify_cmd(v: cli::args::ReceiptVerifyArgs) -> i32 {
                 "tests_digest": r.tests_digest,
                 "policy_digest": r.policy_digest,
                 "strict_mode": r.strict_mode,
+                "engines_verified": r.engines_verified,
                 "timestamp_utc": r.timestamp_utc,
             });
             println!("{out}");

@@ -2051,6 +2051,24 @@ Common causes:
 "#,
     },
     ErrorEntry {
+        code: "ILO-R703",
+        phase: Phase::Runtime,
+        short: "engine-disagreement: cross-engine dual-oracle divergence",
+        long: r#"## ILO-R703: engine-disagreement
+
+Under `ilo check --cross-engine`, every shadow `test` assertion is evaluated
+independently across multiple execution engines (tree interpreter `interp`,
+bytecode VM `vm`, and Cranelift JIT `jit` when eligible) and their exact
+pass/fail outcomes, returned values, and error tags are compared fail-closed.
+
+`ILO-R703` fires whenever two engines disagree on the result of a shadow test
+or when a required oracle engine cannot compile the program. `ilo` fails closed
+with a non-zero exit code, emits a structured JSON diagnostic containing the
+exact diff (`interp` vs `vm`/`jit` and the test name), and refuses to mint a
+verification receipt.
+"#,
+    },
+    ErrorEntry {
         code: "ILO-R026",
         phase: Phase::Runtime,
         short: "panic-unwrap on Err / nil",
