@@ -2,6 +2,15 @@
 
 For the release process and tag conventions, see [RELEASING.md](RELEASING.md).
 
+## 26.12 — 2026-12
+
+First December 2026 CalVer (`YY.M`) release consolidating `v26.9` fail-closed hardening, `v26.10` dual-oracle + MCP sandbox, WASI/npm fixes, and scoped npm distribution (`@danieljohnmorris/ilo-lang`, `@danieljohnmorris/pi-ilo-lang`).
+
+### Fixed
+- **WASM / WASI runtime compatibility:** skipped spawning the background wall-clock watchdog thread on single-threaded `wasm32` (`src/runtime_guard.rs`) and added the `ilo_http` host import stub in `npm/bin/ilo.mjs` so Node WASI runs cleanly out of the box.
+- **CI hygiene:** fixed remaining stale pre-v26.9/v26.10 integration tests (full `Rust` CI 10/10 green) and gated paid Haiku persona-smoke calls to `workflow_dispatch` while keeping the `$0` skill-token report on push/PR.
+- **Scoped npm packages:** updated `npm/package.json` (`@danieljohnmorris/ilo-lang`) and `pi/package.json` (`@danieljohnmorris/pi-ilo-lang`) to `26.12.0`.
+
 ## 26.10 — 2026-12
 
 Cross-engine dual-oracle verification (`--cross-engine`, `ILO-R703`), zero-Docker `ilo_sandbox_run` inside `ilo mcp`, and CI/release pipeline fixes.
