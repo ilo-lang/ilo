@@ -16,11 +16,11 @@ jobs:
       - name: Validate tag format
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # Accept CalVer (vYY.M, vYY.M.P) and legacy semver (vX.Y.Z); each optionally with -dev.N
+          # Accept SemVer (vX.Y.Z) and legacy CalVer (vYY.M, vYY.M.P); each optionally with -dev.N
           if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-dev\.[0-9]+)?$ ]]; then
             echo "Tag '$TAG' is valid."
           else
-            echo "ERROR: Tag '$TAG' does not match allowed formats: vYY.M, vYY.M.P, vYY.M-dev.N, or vYY.M.P-dev.N"
+            echo "ERROR: Tag '$TAG' does not match allowed formats: vX.Y.Z, vX.Y.Z-dev.N, or legacy vYY.M"
             exit 1
           fi
       - name: Normalize to semver
@@ -64,6 +64,8 @@ jobs:
             src
             build.rs
             SPEC.md
+            compact-spec.md
+            ai.txt
             Cargo.toml
             Cargo.lock
             skills
@@ -113,6 +115,8 @@ jobs:
             src
             build.rs
             SPEC.md
+            compact-spec.md
+            ai.txt
             Cargo.toml
             Cargo.lock
             skills

@@ -2,6 +2,24 @@
 
 For the release process and tag conventions, see [RELEASING.md](RELEASING.md).
 
+## 2.0.0 — 2026-12-20
+
+Return to standard SemVer (`v2.0.0`), security-hardened zero-Docker Verified Code Mode, interval `req`/`ens` verification, anti-reward-hacking gates, dead-backend surgery, and Manifesto v2.
+
+### Security & Soundness
+- **Closed 6 sandbox bypasses:** added `check_read` to `lsd` and tree-interpreter `rdjl`; added `check_net` + redirect host re-check + `user@`/`:port` stripping to `get-to`/`pst-to`; canonicalised `path_matches` against `..` traversal and symlink escapes; gated `spawn` (bounded, denied under `--sandbox`) and `HttpProvider` through `Caps`; enforced `--strict`/`--sandbox`/`--allow-*`/`--max-steps` on bare `ilo file.@`; sandboxed legacy `ilo mcp` `run` by default and returned structured JSON diagnostics from MCP `check`.
+- **Verifier & receipt soundness:** closed silent `O T` null compatibility; invalidated tracked `req` guards on `Stmt::Let` reassignment; removed `main` effect exemption under `--strict`, propagated effects through HOF/closure calls, and added missing `Builtin::effect()` entries; upgraded `ILO-W060` to control-flow analysis; hashed transitive `use` imports and optional runtime `stdout`/`#observe` digests into HMAC receipts; removed silent VM-to-interpreter re-execution on errors; added `parse_operand` recursion depth checks; fixed VM `#794`/`#795` and truncated `{..:?}` error dumps to `<= 256` bytes.
+- **Spec-budget enforcement:** stopped `build.rs` overwriting `ai.txt` with `SPEC.md`; locked `ai.txt` (`1,509` `cl100k_base` tok `<= 3,000`) and `skills/ilo/SKILL.md` (`1,822` tok `<= 3,500`) in build and CI tests.
+
+### Added
+- **Verified Code Mode (`src/blocks.rs`, `src/sig_wire.rs`, `ilo mcp`):** canonical `--ro-dir`/`--rw-dir` capability flags, Auto-CCR stdout spill (`~/.ilo/ccr/<sha256>.out`, `0600`), content-addressed `.ilo-blocks/` with BLAKE3 + external-key HMAC receipts and 6 built-in starter blocks (`json-peek`, `jsonl-stats`, `csv-rollup`, `log-anomalies`, `test-summary`, `diff-stat`), token-budgeted `ilo_graph_slice` MCP tool, native `sig-dsl` dual-render output, and MCP `2025-11-25` negotiation.
+- **Interval + linear-inequality contract prover (`src/interval.rs`):** tracks reassignments, branches, and call summaries; reports per-obligation `proved` vs `runtime-checked` status in `--json`.
+- **Anti-reward-hacking gates:** `ilo test --distrust` (AST mutation testing), native `ilo diff --base <rev>` reading `engineering/invariants.md` strictly from `git show <base>:...` (`ILO-D001`/`ILO-D002`/`ILO-D003`), and locked `NON_OVERRIDABLE_CODES` (`ILO-R701`, `ILO-R702`, `ILO-R703`, `ILO-CAP-001`).
+- **Manifesto v2 & open benchmarks:** updated `MANIFESTO.md` to the Weighted 6-Term Cost Equation (`T1`–`T6`, separating `T6` thinking tokens and `T3` tool outputs), added `bench/rl_eval.py`, `bench/codemode_bench.py`, and zero-leakage 30-task `bench/ilobench/`.
+
+### Removed
+- Deleted `-8,246` lines of dead, stubbed, or regressive subsystems: `src/backend/zero/`, `src/backend/wasm/`, `src/hir/`, `src/vm/jit_llvm.rs`, `src/codegen/js.rs`, `src/constrain.rs`, `ilo httpd`, unlexable aliases (`regex_all`, `regex_sub`), and unused `inkwell` / `wasm-encoder` / `wasmparser` dependencies.
+
 ## 26.12 — 2026-12
 
 First December 2026 CalVer (`YY.M`) release consolidating `v26.9` fail-closed hardening, `v26.10` dual-oracle + MCP sandbox, WASI/npm fixes, and scoped npm distribution (`@danieljohnmorris/ilo-lang`, `@danieljohnmorris/pi-ilo-lang`).

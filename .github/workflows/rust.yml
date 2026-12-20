@@ -67,9 +67,9 @@ jobs:
         tool: nextest
     - name: Build
       run: cargo build --verbose
-    - name: Verify ai.txt is in sync with SPEC.md
-      # build.rs regenerates ai.txt from SPEC.md. If a contributor edited SPEC.md without
-      # committing the regenerated ai.txt, the diff is non-empty and CI fails.
+    - name: Verify ai.txt is in sync with compact-spec.md
+      # build.rs regenerates ai.txt from compact-spec.md. If a contributor edited compact-spec.md
+      # without committing the regenerated ai.txt, the diff is non-empty and CI fails.
       run: git diff --exit-code ai.txt
     - name: Run tests (JUnit XML output)
       run: cargo nextest run --profile ci

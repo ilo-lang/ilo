@@ -56,11 +56,7 @@ impl Backend for PythonBackend {
     ///
     /// The HIR argument is presently unused; see the module-level doc on why
     /// Python transpile consumes the AST via `config.program` instead.
-    fn emit(
-        &self,
-        program: &Program,
-        config: Self::Config,
-    ) -> Result<Artefact, BackendError> {
+    fn emit(&self, program: &Program, config: Self::Config) -> Result<Artefact, BackendError> {
         let mut source = emit::emit(program);
         if !source.ends_with('\n') {
             source.push('\n');
@@ -79,10 +75,7 @@ impl Backend for PythonBackend {
 /// Convenience free-function entry point: equivalent to
 /// `PythonBackend.emit(program, config)` but accepts any lifetime on
 /// [`PythonConfig`].
-pub fn emit<'a>(
-    program: &Program,
-    config: PythonConfig<'a>,
-) -> Result<Artefact, BackendError> {
+pub fn emit<'a>(program: &Program, config: PythonConfig<'a>) -> Result<Artefact, BackendError> {
     let mut source = emit::emit(program);
     if !source.ends_with('\n') {
         source.push('\n');

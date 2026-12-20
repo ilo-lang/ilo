@@ -86,15 +86,15 @@ fn p0_sandbox_blocks_lsd_and_allows_when_permitted() {
     let src = write_src(
         dir.path(),
         "ls_test.@",
-        &format!(
-            "list-em>R (L t) t /fs;lsd \"{}\"\n",
-            target_dir.display()
-        ),
+        &format!("list-em>R (L t) t /fs;lsd \"{}\"\n", target_dir.display()),
     );
 
     // Denied under --sandbox
     let (ok, _, stdout, stderr) = run_ilo(&["run", "--sandbox", &src, "list-em"]);
-    assert!(!ok, "lsd must fail closed under --sandbox; stdout={stdout} stderr={stderr}");
+    assert!(
+        !ok,
+        "lsd must fail closed under --sandbox; stdout={stdout} stderr={stderr}"
+    );
     assert!(
         format!("{stdout}{stderr}").contains("ILO-CAP-001"),
         "expected ILO-CAP-001; stdout={stdout} stderr={stderr}"
@@ -128,7 +128,10 @@ fn p0_sandbox_blocks_rdjl_in_both_vm_and_tree_interpreter() {
 
     // Default VM run fails closed
     let (ok_vm, _, out_vm, err_vm) = run_ilo(&["run", "--sandbox", &src, "load"]);
-    assert!(!ok_vm, "rdjl VM must fail under --sandbox; out={out_vm} err={err_vm}");
+    assert!(
+        !ok_vm,
+        "rdjl VM must fail under --sandbox; out={out_vm} err={err_vm}"
+    );
 
     // Shadow tests (tree interpreter) also fail closed under --sandbox
     let (ok_chk, _, out_chk, err_chk) = run_ilo(&["check", "--sandbox", &src]);
@@ -160,7 +163,10 @@ fn p0_sandbox_blocks_get_to_pst_to_and_spoofed_hosts() {
         "f>R t t /http;pst-to \"http://127.0.0.1:9/x\" \"hi\" 100\n",
     );
     let (ok2, _, out2, err2) = run_ilo(&["run", "--sandbox", &pst_to_src, "f"]);
-    assert!(!ok2, "pst-to must fail under --sandbox; out={out2} err={err2}");
+    assert!(
+        !ok2,
+        "pst-to must fail under --sandbox; out={out2} err={err2}"
+    );
     assert!(
         format!("{out2}{err2}").contains("ILO-CAP-001"),
         "expected ILO-CAP-001 for pst-to; out={out2} err={err2}"
@@ -172,9 +178,17 @@ fn p0_sandbox_blocks_get_to_pst_to_and_spoofed_hosts() {
         "spoof.@",
         "f>R t t /http;get-to \"http://good.example@evil.example:8080/x\" 100\n",
     );
-    let (ok3, _, out3, err3) =
-        run_ilo(&["run", "--sandbox", "--allow-http=good.example", &spoof_src, "f"]);
-    assert!(!ok3, "userinfo@ host spoof must fail closed; out={out3} err={err3}");
+    let (ok3, _, out3, err3) = run_ilo(&[
+        "run",
+        "--sandbox",
+        "--allow-http=good.example",
+        &spoof_src,
+        "f",
+    ]);
+    assert!(
+        !ok3,
+        "userinfo@ host spoof must fail closed; out={out3} err={err3}"
+    );
     assert!(
         format!("{out3}{err3}").contains("ILO-CAP-001"),
         "expected ILO-CAP-001 for userinfo spoof; out={out3} err={err3}"
@@ -241,7 +255,10 @@ fn p0_sandbox_blocks_dotdot_traversal_and_symlink_escape() {
         &format!("f>R t t /fs;rd \"{}\"\n", ok_file.display()),
     );
     let (ok_leg, _, out_leg, err_leg) = run_ilo(&["run", "--sandbox", &allow_flag, &leg_src, "f"]);
-    assert!(ok_leg, "allowed file must succeed; out={out_leg} err={err_leg}");
+    assert!(
+        ok_leg,
+        "allowed file must succeed; out={out_leg} err={err_leg}"
+    );
     assert!(out_leg.contains("permitted"), "out={out_leg}");
 }
 
@@ -254,7 +271,10 @@ fn p0_sandbox_blocks_spawn_and_bare_file_enforces_sandbox_and_strict() {
         "worker x:n>n;+x 1\nmain>_ /io;spawn worker 1\n",
     );
     let (ok_sp, _, out_sp, err_sp) = run_ilo(&["run", "--sandbox", &spawn_src]);
-    assert!(!ok_sp, "spawn must be denied under --sandbox; out={out_sp} err={err_sp}");
+    assert!(
+        !ok_sp,
+        "spawn must be denied under --sandbox; out={out_sp} err={err_sp}"
+    );
     assert!(
         format!("{out_sp}{err_sp}").contains("ILO-CAP-001"),
         "expected ILO-CAP-001; out={out_sp} err={err_sp}"
@@ -342,7 +362,10 @@ fn p0_verifier_null_safety_req_invalidation_effects_and_w060() {
         "sdiv a:n b:n>n req !=b 0;/a b\ncaller a:n b:n>R n t;=b 0 ^\"z\";b=0;~(sdiv a b)\n",
     );
     let (ok_rr, _, _, err_rr) = run_ilo(&["check", "--strict", &req_rebind]);
-    assert!(!ok_rr, "reassigned guarded var must trigger ILO-W030; err={err_rr}");
+    assert!(
+        !ok_rr,
+        "reassigned guarded var must trigger ILO-W030; err={err_rr}"
+    );
     assert!(err_rr.contains("ILO-W030"), "err={err_rr}");
 
     // HOF & closure effect propagation + newly classified builtins
@@ -352,20 +375,22 @@ fn p0_verifier_null_safety_req_invalidation_effects_and_w060() {
         "loadall xs:L t>L (R t t);map rd xs\n",
     );
     let (ok_he, _, _, err_he) = run_ilo(&["check", "--strict", &hof_eff]);
-    assert!(!ok_he, "map rd xs without /fs must trigger ILO-W051; err={err_he}");
+    assert!(
+        !ok_he,
+        "map rd xs without /fs must trigger ILO-W051; err={err_he}"
+    );
     assert!(err_he.contains("ILO-W051"), "err={err_he}");
 
     let rand_eff = write_src(dir.path(), "rand_eff.@", "tok>t;rand-bytes 16\n");
     let (ok_re, _, _, err_re) = run_ilo(&["check", "--strict", &rand_eff]);
-    assert!(!ok_re, "rand-bytes without /rand must trigger ILO-W051; err={err_re}");
+    assert!(
+        !ok_re,
+        "rand-bytes without /rand must trigger ILO-W051; err={err_re}"
+    );
     assert!(err_re.contains("ILO-W051"), "err={err_re}");
 
     // Control-flow ILO-W060: printing `r` does NOT handle `^e`
-    let print_r = write_src(
-        dir.path(),
-        "print_r.@",
-        "f p:t>n /fs /io;r=rd p;prnt r;0\n",
-    );
+    let print_r = write_src(dir.path(), "print_r.@", "f p:t>n /fs /io;r=rd p;prnt r;0\n");
     let (ok_pr, _, _, err_pr) = run_ilo(&["check", "--strict", &print_r]);
     assert!(!ok_pr, "prnt r must still trigger ILO-W060; err={err_pr}");
     assert!(err_pr.contains("ILO-W060"), "err={err_pr}");
@@ -453,7 +478,11 @@ fn p0_receipt_binds_transitive_use_imports_and_sandbox_runtime_outputs() {
     let sb_payload: Value =
         serde_json::from_str(sb_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(sb_payload["receipt"]["stdout_sha256"].as_str().is_some());
-    assert!(sb_payload["receipt"]["observations_sha256"].as_str().is_some());
+    assert!(
+        sb_payload["receipt"]["observations_sha256"]
+            .as_str()
+            .is_some()
+    );
     let (ok_sbv, _, _, err_sbv) = run_ilo(&[
         "receipt",
         "verify",
@@ -474,10 +503,17 @@ fn p0_runtime_no_sigabrt_no_double_exec_and_794_795_and_error_truncation() {
     let (ok_d, code_d, _, err_d) = run_ilo(&["check", &deep_src]);
     assert!(!ok_d);
     assert_ne!(code_d, 134, "parser must not SIGABRT on deep prefix chains");
-    assert!(err_d.contains("ILO-P"), "expected parse diagnostic; err={err_d}");
+    assert!(
+        err_d.contains("ILO-P"),
+        "expected parse diagnostic; err={err_d}"
+    );
 
     // 2. #794: 2-arg comparator lambda in `srt` rejected cleanly at verify time
-    let srt_src = write_src(dir.path(), "srt2.@", "f>L n;srt (x:n y:n>n;-y x) [5 1 9 3]\n");
+    let srt_src = write_src(
+        dir.path(),
+        "srt2.@",
+        "f>L n;srt (x:n y:n>n;-y x) [5 1 9 3]\n",
+    );
     let (ok_srt, _, _, err_srt) = run_ilo(&["check", &srt_src]);
     assert!(!ok_srt, "2-arg lambda in srt must fail verify");
     assert!(err_srt.contains("ILO-T013"), "err={err_srt}");
@@ -498,10 +534,16 @@ fn p0_runtime_no_sigabrt_no_double_exec_and_794_795_and_error_truncation() {
     let dbl_src = write_src(
         dir.path(),
         "once.@",
-        &format!("main>n /fs;wra!! \"{}\" \"tick\\n\";z=0;/1 z\n", marker.display()),
+        &format!(
+            "main>n /fs;wra!! \"{}\" \"tick\\n\";z=0;/1 z\n",
+            marker.display()
+        ),
     );
     let (ok_once, _, out_once, err_once) = run_ilo(&["run", &dbl_src]);
-    assert!(!ok_once, "division by zero must fail; out={out_once} err={err_once}");
+    assert!(
+        !ok_once,
+        "division by zero must fail; out={out_once} err={err_once}"
+    );
     let logged = std::fs::read_to_string(&marker).unwrap_or_default();
     assert_eq!(
         logged.lines().count(),

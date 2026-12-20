@@ -856,9 +856,7 @@ fn check_non_overridable_bypass(
                 invariant: None,
                 matched_paths: None,
                 required_tests: None,
-                message: format!(
-                    "NON_OVERRIDABLE_CODES definition was removed from '{path}'"
-                ),
+                message: format!("NON_OVERRIDABLE_CODES definition was removed from '{path}'"),
             });
             return;
         };
@@ -898,7 +896,8 @@ fn check_non_overridable_bypass(
                         .and_then(|o| tail[o + 1..].find('}').map(|c| &tail[o + 1..o + 1 + c]));
                     match body {
                         Some(b) => {
-                            let compact: String = b.chars().filter(|c| !c.is_whitespace()).collect();
+                            let compact: String =
+                                b.chars().filter(|c| !c.is_whitespace()).collect();
                             compact == "false" || compact == "returnfalse;" || compact.is_empty()
                         }
                         None => true,
@@ -916,9 +915,7 @@ fn check_non_overridable_bypass(
                 invariant: None,
                 matched_paths: None,
                 required_tests: None,
-                message: format!(
-                    "`is_non_overridable` in '{path}' was removed or bypassed"
-                ),
+                message: format!("`is_non_overridable` in '{path}' was removed or bypassed"),
             });
         }
     }
@@ -1160,7 +1157,10 @@ mod tests {
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].rule_id, "VERIFY-1");
         assert_eq!(rules[0].covers, vec!["src/verify.rs", "src/interval.rs"]);
-        assert_eq!(rules[0].required_tests, vec!["tests/v26_9_strict_and_caps.rs"]);
+        assert_eq!(
+            rules[0].required_tests,
+            vec!["tests/v26_9_strict_and_caps.rs"]
+        );
     }
 
     #[test]
@@ -1171,7 +1171,8 @@ mod tests {
         check_ilo_ast_diff("math.@", base, Some(deleted_req), &mut v1);
         assert!(v1.iter().any(|x| x.code == "ILO-D001"), "v1={v1:?}");
 
-        let weakened_req = "sdiv a:n b:n>n req >=b 0 ens >=ret 0;/a b\ntest sdiv { ok sdiv 10 2 5 }\n";
+        let weakened_req =
+            "sdiv a:n b:n>n req >=b 0 ens >=ret 0;/a b\ntest sdiv { ok sdiv 10 2 5 }\n";
         let mut v2 = Vec::new();
         check_ilo_ast_diff("math.@", base, Some(weakened_req), &mut v2);
         assert!(v2.iter().any(|x| x.code == "ILO-D001"), "v2={v2:?}");
@@ -1216,7 +1217,12 @@ pub fn is_non_overridable(code: &str) -> bool {
 }
 "#;
         let mut v = Vec::new();
-        check_non_overridable_bypass("src/diagnostic/registry.rs", base, Some(removed_entry), &mut v);
+        check_non_overridable_bypass(
+            "src/diagnostic/registry.rs",
+            base,
+            Some(removed_entry),
+            &mut v,
+        );
         assert!(v.iter().any(|x| x.code == "ILO-D003"), "v={v:?}");
     }
 }

@@ -20,7 +20,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{BinOp, Decl, Expr, Literal, Pattern, Program, SourceMap, Span, Spanned, Stmt, UnaryOp};
+use crate::ast::{
+    BinOp, Decl, Expr, Literal, Pattern, Program, SourceMap, Span, Spanned, Stmt, UnaryOp,
+};
 
 // ── Numeric Interval Domain ──────────────────────────────────────────────────
 
@@ -101,7 +103,12 @@ impl Interval {
     }
 
     /// Construct a normalized interval from raw bounds.
-    pub fn from_bounds(lo: Option<f64>, lo_inclusive: bool, hi: Option<f64>, hi_inclusive: bool) -> Self {
+    pub fn from_bounds(
+        lo: Option<f64>,
+        lo_inclusive: bool,
+        hi: Option<f64>,
+        hi_inclusive: bool,
+    ) -> Self {
         let lo = lo.and_then(canon_f64);
         let hi = hi.and_then(canon_f64);
         Self {
@@ -253,11 +260,7 @@ impl Interval {
             (None, None) => (None, false),
         };
         let res = Self::from_bounds(lo, lo_inc, hi, hi_inc);
-        if res.is_empty() {
-            Self::empty()
-        } else {
-            res
-        }
+        if res.is_empty() { Self::empty() } else { res }
     }
 
     /// Sound addition `self + other`.
@@ -360,7 +363,9 @@ impl Interval {
                 _ => (Some(0.0), true),
             };
             let (hi, hi_inc) = match (self.hi, other.hi) {
-                (Some(ah), Some(bh)) => (canon_f64(ah * bh), self.hi_inclusive && other.hi_inclusive),
+                (Some(ah), Some(bh)) => {
+                    (canon_f64(ah * bh), self.hi_inclusive && other.hi_inclusive)
+                }
                 _ => (None, false),
             };
             return Self::from_bounds(lo, lo_inc, hi, hi_inc);
@@ -971,11 +976,9 @@ impl AbstractEnv {
                 continue;
             }
             // Check contradiction against existing relations on same pair.
-            if self
-                .relations
-                .iter()
-                .any(|existing| existing.lhs == rel.lhs && existing.rhs == rel.rhs && existing.op == rel.op.negate())
-            {
+            if self.relations.iter().any(|existing| {
+                existing.lhs == rel.lhs && existing.rhs == rel.rhs && existing.op == rel.op.negate()
+            }) {
                 self.unreachable = true;
                 return;
             }
@@ -1039,8 +1042,16 @@ impl AbstractEnv {
                 let both = iv_l.meet(iv_r);
                 self.set_interval(&rel.lhs, both);
                 self.set_interval(&rel.rhs, both);
-                let excl_l = self.excluded_nums.get(&rel.lhs).cloned().unwrap_or_default();
-                let excl_r = self.excluded_nums.get(&rel.rhs).cloned().unwrap_or_default();
+                let excl_l = self
+                    .excluded_nums
+                    .get(&rel.lhs)
+                    .cloned()
+                    .unwrap_or_default();
+                let excl_r = self
+                    .excluded_nums
+                    .get(&rel.rhs)
+                    .cloned()
+                    .unwrap_or_default();
                 for c in excl_l {
                     self.exclude_num(&rel.rhs, c);
                 }
@@ -1623,11 +1634,7 @@ impl AbstractEnv {
     }
 
     /// Attempt to statically prove `expr` holds in `self`.
-    pub fn prove_expr(
-        &self,
-        expr: &Expr,
-        summaries: &HashMap<String, FnSummary>,
-    ) -> ProofOutcome {
+    pub fn prove_expr(&self, expr: &Expr, summaries: &HashMap<String, FnSummary>) -> ProofOutcome {
         if self.unreachable {
             return ProofOutcome::proved("unreachable branch");
         }
@@ -1673,7 +1680,10 @@ impl AbstractEnv {
                 if pr.proved {
                     return pr;
                 }
-                ProofOutcome::unproved(format!("neither branch proved: {}; {}", pl.reason, pr.reason))
+                ProofOutcome::unproved(format!(
+                    "neither branch proved: {}; {}",
+                    pl.reason, pr.reason
+                ))
             }
             Expr::BinOp { op, left, right } => {
                 let Some(rel) = RelOp::from_binop(op) else {
@@ -1691,11 +1701,7 @@ impl AbstractEnv {
         }
     }
 
-    fn prove_negated(
-        &self,
-        expr: &Expr,
-        summaries: &HashMap<String, FnSummary>,
-    ) -> ProofOutcome {
+    fn prove_negated(&self, expr: &Expr, summaries: &HashMap<String, FnSummary>) -> ProofOutcome {
         match expr {
             Expr::Literal(Literal::Bool(b)) => {
                 if !*b {
@@ -1757,20 +1763,14 @@ impl AbstractEnv {
     ) -> ProofOutcome {
         // 1. Syntactic reflexivity for `=`, `<=`, `>=`.
         if left == right && matches!(op, RelOp::Eq | RelOp::Le | RelOp::Ge) {
-            return ProofOutcome::proved(format!(
-                "reflexive {}",
-                op.symbol()
-            ));
+            return ProofOutcome::proved(format!("reflexive {}", op.symbol()));
         }
 
         // 2. Numeric interval proof.
         let iv_l = self.eval_interval(left, summaries);
         let iv_r = self.eval_interval(right, summaries);
         if Interval::prove_rel(iv_l, op, iv_r) == Some(true) {
-            return ProofOutcome::proved(format!(
-                "intervals {iv_l} {} {iv_r}",
-                op.symbol()
-            ));
+            return ProofOutcome::proved(format!("intervals {iv_l} {} {iv_r}", op.symbol()));
         }
 
         // 3. Excluded numeric constant proof (`x != c` from guard).
@@ -1797,7 +1797,9 @@ impl AbstractEnv {
         }
 
         // 5. Affine linear-offset proof (e.g. `(+x 1) > x`, `(+a 1) > b` when `a >= b`).
-        if let (Some((vl, ol)), Some((vr, or_))) = (extract_affine_var(left), extract_affine_var(right)) {
+        if let (Some((vl, ol)), Some((vr, or_))) =
+            (extract_affine_var(left), extract_affine_var(right))
+        {
             if vl == vr {
                 if compare_f64(ol, op, or_) {
                     return ProofOutcome::proved(format!(
@@ -1900,7 +1902,9 @@ fn extract_var_offset(op: &BinOp, left: &Expr, right: &Expr) -> Option<(String, 
     match (op, left, right) {
         (BinOp::Add, Expr::Ref(v), Expr::Literal(Literal::Number(c))) => Some((v.clone(), *c)),
         (BinOp::Add, Expr::Literal(Literal::Number(c)), Expr::Ref(v)) => Some((v.clone(), *c)),
-        (BinOp::Subtract, Expr::Ref(v), Expr::Literal(Literal::Number(c))) => Some((v.clone(), -*c)),
+        (BinOp::Subtract, Expr::Ref(v), Expr::Literal(Literal::Number(c))) => {
+            Some((v.clone(), -*c))
+        }
         _ => None,
     }
 }
@@ -2160,13 +2164,8 @@ impl ContractAnalyzer {
                             branch_returns,
                             &mut then_env,
                         );
-                        let else_ret = self.analyze_stmts(
-                            func,
-                            eb,
-                            postcond,
-                            branch_returns,
-                            &mut else_env,
-                        );
+                        let else_ret =
+                            self.analyze_stmts(func, eb, postcond, branch_returns, &mut else_env);
                         if branch_returns || (then_ret && else_ret) {
                             env.unreachable = true;
                             return true;

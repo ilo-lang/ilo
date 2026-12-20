@@ -8624,7 +8624,9 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                             }
                             let parsed = match serde_json::from_str::<serde_json::Value>(line) {
                                 Ok(v) => Value::Ok(Box::new(serde_json_to_value(v))),
-                                Err(e) => Value::Err(Box::new(Value::Text(Arc::new(e.to_string())))),
+                                Err(e) => {
+                                    Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))
+                                }
                             };
                             items.push(parsed);
                         }

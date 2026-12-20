@@ -85,10 +85,16 @@ pub fn maybe_spill_ccr(full_stdout: &str, max_inline_tokens: usize) -> (String, 
     let all_lines: Vec<&str> = full_stdout.lines().collect();
     let total_lines = all_lines.len();
     let head_n = total_lines.min(15);
-    let head: Vec<String> = all_lines[..head_n].iter().map(|s| (*s).to_string()).collect();
+    let head: Vec<String> = all_lines[..head_n]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     let tail: Vec<String> = if total_lines > head_n {
         let start = total_lines.saturating_sub(10).max(head_n);
-        all_lines[start..].iter().map(|s| (*s).to_string()).collect()
+        all_lines[start..]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
     } else {
         Vec::new()
     };

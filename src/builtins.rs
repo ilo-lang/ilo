@@ -1149,9 +1149,7 @@ impl Builtin {
             // Time builtins
             Builtin::Now | Builtin::NowMs | Builtin::Sleep => Some(Effect::Time),
             // Random builtins
-            Builtin::Rnd | Builtin::Rndn | Builtin::RandBytes | Builtin::Seed => {
-                Some(Effect::Rand)
-            }
+            Builtin::Rnd | Builtin::Rndn | Builtin::RandBytes | Builtin::Seed => Some(Effect::Rand),
             // Process / external execution
             Builtin::Run
             | Builtin::Run2

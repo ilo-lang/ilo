@@ -169,12 +169,7 @@ pub fn in_documented_range(code: &str) -> bool {
 /// Diagnostic codes that enforce security, trust-boundary, capability, or
 /// cross-engine soundness invariants and MUST NEVER be suppressed, waived, or
 /// downgraded by `--no-hints`, `--silent`, warning filters, or any override path.
-pub const NON_OVERRIDABLE_CODES: &[&str] = &[
-    "ILO-R701",
-    "ILO-R702",
-    "ILO-R703",
-    "ILO-CAP-001",
-];
+pub const NON_OVERRIDABLE_CODES: &[&str] = &["ILO-R701", "ILO-R702", "ILO-R703", "ILO-CAP-001"];
 
 /// Returns `true` if `code` is in [`NON_OVERRIDABLE_CODES`] and may never be
 /// suppressed, waived, or downgraded to a warning.

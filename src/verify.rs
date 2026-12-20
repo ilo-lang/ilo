@@ -87,11 +87,12 @@ fn stmts_handle_result_var(stmts: &[Spanned<Stmt>], var: &str, in_loop: bool) ->
                         .is_some_and(|eb| stmts_handle_result_var(eb, var, in_loop))
             }
             Stmt::Match { subject, arms } => {
-                subject.as_ref().is_some_and(|s| {
-                    expr_references_var(s, var) || expr_handles_result_var(s, var)
-                }) || arms
-                    .iter()
-                    .any(|a| stmts_handle_result_var(&a.body, var, in_loop))
+                subject
+                    .as_ref()
+                    .is_some_and(|s| expr_references_var(s, var) || expr_handles_result_var(s, var))
+                    || arms
+                        .iter()
+                        .any(|a| stmts_handle_result_var(&a.body, var, in_loop))
             }
             Stmt::ForEach {
                 collection, body, ..
@@ -162,13 +163,12 @@ fn expr_handles_result_var(expr: &Expr, var: &str) -> bool {
             // Explicit handling builtins (`default-on-err`), unwrap/pipe-propagate,
             // or delegating `var` directly to a user function.
             let is_handler_builtin = matches!(function.as_str(), "default-on-err" | "unwrap");
-            if unwrap.is_any()
+            if (unwrap.is_any()
                 || is_handler_builtin
-                || crate::builtins::Builtin::from_name(function).is_none()
+                || crate::builtins::Builtin::from_name(function).is_none())
+                && args.iter().any(|a| expr_references_var(a, var))
             {
-                if args.iter().any(|a| expr_references_var(a, var)) {
-                    return true;
-                }
+                return true;
             }
             args.iter().any(|a| expr_handles_result_var(a, var))
         }
@@ -5726,7 +5726,13 @@ impl VerifyContext {
         let failed: HashSet<String> = self.parse_failed_fns.keys().cloned().collect();
         let analysis = crate::interval::analyze_contracts(program, &failed);
         for w in analysis.warnings {
-            self.warn("ILO-W030", &w.function, w.message, Some(w.hint), Some(w.span));
+            self.warn(
+                "ILO-W030",
+                &w.function,
+                w.message,
+                Some(w.hint),
+                Some(w.span),
+            );
         }
         analysis.obligations
     }

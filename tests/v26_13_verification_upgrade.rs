@@ -197,9 +197,13 @@ fn check_obligations_json_and_mcp_sandbox_expose_obligations() {
          test safe-div { ok safe-div 10 2 5; ok safe-div 10 0 0 }\n",
     );
 
-    let (ok, _, stdout, stderr) = run_ilo(&["check", "--strict", "--obligations", "--json", &src], &[]);
+    let (ok, _, stdout, stderr) =
+        run_ilo(&["check", "--strict", "--obligations", "--json", &src], &[]);
     assert!(ok, "proved contracts must pass --strict; stderr={stderr}");
-    assert!(stderr.is_empty(), "expected 0 warnings on stderr; got {stderr}");
+    assert!(
+        stderr.is_empty(),
+        "expected 0 warnings on stderr; got {stderr}"
+    );
 
     let ob_line = stdout
         .lines()
@@ -223,7 +227,11 @@ fn check_obligations_json_and_mcp_sandbox_expose_obligations() {
         }),
         &ilo_bin(),
     );
-    assert!(sandbox_res.ok, "sandbox run failed: {:?}", sandbox_res.diagnostics);
+    assert!(
+        sandbox_res.ok,
+        "sandbox run failed: {:?}",
+        sandbox_res.diagnostics
+    );
     assert!(
         !sandbox_res.obligations.is_empty(),
         "expected obligations in SandboxRunPayload"
@@ -433,7 +441,10 @@ fn diff_gate_catches_invariants_tamper_from_trusted_base_commit() {
         ],
         &[],
     );
-    assert!(!ok, "tampered invariants + uncovered caps edit must fail closed");
+    assert!(
+        !ok,
+        "tampered invariants + uncovered caps edit must fail closed"
+    );
     let parsed: Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert_eq!(parsed["ok"], false);
     let codes: Vec<&str> = parsed["violations"]
@@ -677,13 +688,7 @@ fn non_overridable_codes_locked_in_api_and_unsuppressible_by_cli_flags() {
     #[cfg(debug_assertions)]
     {
         let (ok_703, _, out_703, err_703) = run_ilo(
-            &[
-                "check",
-                "--no-hints",
-                "--silent",
-                "--cross-engine",
-                &src,
-            ],
+            &["check", "--no-hints", "--silent", "--cross-engine", &src],
             &[("ILO_TEST_INJECT_ENGINE_DIVERGENCE", "vm")],
         );
         assert!(!ok_703, "ILO-R703 must fail even with --no-hints --silent");
@@ -694,22 +699,15 @@ fn non_overridable_codes_locked_in_api_and_unsuppressible_by_cli_flags() {
     }
 
     // 4d. ILO-CAP-001 cannot be suppressed by `--no-hints --silent`.
-    let cap_src = write_src(
-        proj.path(),
-        "cap_deny.@",
-        "main>R t t;rd \"/etc/hosts\"\n",
-    );
+    let cap_src = write_src(proj.path(), "cap_deny.@", "main>R t t;rd \"/etc/hosts\"\n");
     let (ok_cap, _, out_cap, err_cap) = run_ilo(
-        &[
-            "run",
-            "--sandbox",
-            "--no-hints",
-            "--silent",
-            &cap_src,
-        ],
+        &["run", "--sandbox", "--no-hints", "--silent", &cap_src],
         &[],
     );
-    assert!(!ok_cap, "ILO-CAP-001 must fail even with --no-hints --silent");
+    assert!(
+        !ok_cap,
+        "ILO-CAP-001 must fail even with --no-hints --silent"
+    );
     assert!(
         format!("{out_cap}{err_cap}").contains("ILO-CAP-001"),
         "ILO-CAP-001 must remain visible; out={out_cap} err={err_cap}"

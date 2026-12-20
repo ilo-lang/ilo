@@ -358,8 +358,12 @@ pub fn save_block(
     // Enforce external-key boundary fail-closed BEFORE saving.
     let cwd = std::env::current_dir().ok();
     if let Some(kp) = key_path {
-        receipt::enforce_external_key_boundary_with_extra_root(kp, Some(&source_path), cwd.as_deref())
-            .map_err(|e| format!("[{}] {}", e.code, e.message))?;
+        receipt::enforce_external_key_boundary_with_extra_root(
+            kp,
+            Some(&source_path),
+            cwd.as_deref(),
+        )
+        .map_err(|e| format!("[{}] {}", e.code, e.message))?;
     }
 
     std::fs::write(&source_path, source)
@@ -627,7 +631,14 @@ pub fn run_block(
             rw_dir: rw_dir.map(String::from),
             ..BlockCaps::default()
         };
-        (path, caps, DEFAULT_BLOCK_MAX_STEPS, true, hash, Some(scratch))
+        (
+            path,
+            caps,
+            DEFAULT_BLOCK_MAX_STEPS,
+            true,
+            hash,
+            Some(scratch),
+        )
     } else {
         return serde_json::json!({
             "ok": false,
@@ -857,12 +868,11 @@ pub fn mcp_handle_save(args: &Value, ilo_exe: &Path) -> Value {
     );
     let key_path = args.get("key_path").and_then(|v| v.as_str()).map(Path::new);
     let opt_str = |k: &str| {
-        args.get(k)
-            .and_then(|v| match v {
-                Value::Bool(true) => Some("*".to_string()),
-                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-                _ => None,
-            })
+        args.get(k).and_then(|v| match v {
+            Value::Bool(true) => Some("*".to_string()),
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            _ => None,
+        })
     };
     let caps = BlockCaps {
         allow_fs: opt_str("allow_fs"),

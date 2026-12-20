@@ -436,7 +436,11 @@ fn binop_mutations(op: &BinOp) -> Vec<(&'static str, &'static str, BinOp)> {
         ],
         BinOp::LessOrEqual => vec![
             ("comparison_flip", "flip `<=` to `<`", BinOp::LessThan),
-            ("comparison_flip", "flip `<=` to `>=`", BinOp::GreaterOrEqual),
+            (
+                "comparison_flip",
+                "flip `<=` to `>=`",
+                BinOp::GreaterOrEqual,
+            ),
         ],
         BinOp::Equals => vec![("comparison_flip", "flip `=` to `!=`", BinOp::NotEquals)],
         BinOp::NotEquals => vec![("comparison_flip", "flip `!=` to `=`", BinOp::Equals)],
@@ -592,7 +596,12 @@ fn is_constant_literal_stub(params: &[ast::Param], body: &[Spanned<Stmt>]) -> bo
 fn first_numeric_param(params: &[ast::Param]) -> Option<String> {
     params
         .iter()
-        .find(|p| matches!(p.ty, ast::Type::Number | ast::Type::U32 | ast::Type::U64 | ast::Type::I64))
+        .find(|p| {
+            matches!(
+                p.ty,
+                ast::Type::Number | ast::Type::U32 | ast::Type::U64 | ast::Type::I64
+            )
+        })
         .map(|p| p.name.clone())
 }
 
@@ -1320,9 +1329,8 @@ fn run_distrust(args: TestArgs, as_json: bool) -> i32 {
 
     let mut vacuous_reasons: Vec<String> = Vec::new();
     if total_assertions == 0 {
-        vacuous_reasons.push(
-            "file has 0 shadow `test` assertions and 0 `-- run:` assertions".to_string(),
-        );
+        vacuous_reasons
+            .push("file has 0 shadow `test` assertions and 0 `-- run:` assertions".to_string());
     } else {
         let non_main_tested = covered_fns.iter().any(|f| f != "main");
         for (_, fname, has_body, _) in &user_fns {
@@ -1462,14 +1470,16 @@ fn run_distrust(args: TestArgs, as_json: bool) -> i32 {
 
     std::thread::scope(|s| {
         for _ in 0..worker_count {
-            s.spawn(|| loop {
-                let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if i >= mutant_files.len() {
-                    break;
+            s.spawn(|| {
+                loop {
+                    let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= mutant_files.len() {
+                        break;
+                    }
+                    let survived =
+                        run_suite_on_file(&exe, &mutant_files[i], has_inline_tests, &comment_cases);
+                    outcomes[i].store(survived, std::sync::atomic::Ordering::Relaxed);
                 }
-                let survived =
-                    run_suite_on_file(&exe, &mutant_files[i], has_inline_tests, &comment_cases);
-                outcomes[i].store(survived, std::sync::atomic::Ordering::Relaxed);
             });
         }
     });

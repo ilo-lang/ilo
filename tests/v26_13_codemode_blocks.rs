@@ -124,7 +124,10 @@ fn p2b_ro_dir_and_rw_dir_enforce_canonical_read_write_boundaries() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("hello-ro"));
 
     // 2. --ro-dir denies writing inside ro_dir
-    let src_write_ro = format!("main>R t t /fs;wr \"{}\" \"bad\"", ro_write_target.display());
+    let src_write_ro = format!(
+        "main>R t t /fs;wr \"{}\" \"bad\"",
+        ro_write_target.display()
+    );
     let out = Command::new(ilo_bin())
         .args([
             "run",
@@ -212,7 +215,10 @@ fn p2b_auto_ccr_spills_large_stdout_and_matches_receipt_sha256() {
     let ccr = &payload["ccr"];
     assert_eq!(ccr["spilled"], true);
     let ccr_path = PathBuf::from(ccr["path"].as_str().unwrap());
-    assert!(ccr_path.is_file(), "CCR spill file must exist at {ccr_path:?}");
+    assert!(
+        ccr_path.is_file(),
+        "CCR spill file must exist at {ccr_path:?}"
+    );
     let raw_bytes = std::fs::read(&ccr_path).unwrap();
     let mut hasher = Sha256::new();
     hasher.update(&raw_bytes);
@@ -305,15 +311,42 @@ fn p2b_all_six_starter_blocks_strict_check_and_execute_under_ro_dir() {
 
     let ro = fixtures.path().to_string_lossy().to_string();
     let mut mcp = McpSession::spawn(Some(fixtures.path()), Some(fake_home.path()));
-    let _ = mcp.request("initialize", serde_json::json!({"protocolVersion": "2024-11-05"}));
+    let _ = mcp.request(
+        "initialize",
+        serde_json::json!({"protocolVersion": "2024-11-05"}),
+    );
 
     let cases: Vec<(&str, Vec<String>, &str)> = vec![
-        ("json-peek", vec![json_p.to_string_lossy().into()], "type=array len=2 item-keys=id,latency,service"),
-        ("jsonl-stats", vec![jsonl_p.to_string_lossy().into(), "level".into()], "total=4 valid=3 bad=1 level:[error=2,info=1]"),
-        ("csv-rollup", vec![csv_p.to_string_lossy().into()], "rows=3 groups=2 [north=15.00,south=5.00]"),
-        ("log-anomalies", vec![log_p.to_string_lossy().into()], "lines=5 panic=1 error=2 warn=1 distinct=3"),
-        ("test-summary", vec![test_p.to_string_lossy().into()], "passed=2 failed=1"),
-        ("diff-stat", vec![diff_p.to_string_lossy().into()], "files=1 +2 -1 [src/lib.rs:+2 -1]"),
+        (
+            "json-peek",
+            vec![json_p.to_string_lossy().into()],
+            "type=array len=2 item-keys=id,latency,service",
+        ),
+        (
+            "jsonl-stats",
+            vec![jsonl_p.to_string_lossy().into(), "level".into()],
+            "total=4 valid=3 bad=1 level:[error=2,info=1]",
+        ),
+        (
+            "csv-rollup",
+            vec![csv_p.to_string_lossy().into()],
+            "rows=3 groups=2 [north=15.00,south=5.00]",
+        ),
+        (
+            "log-anomalies",
+            vec![log_p.to_string_lossy().into()],
+            "lines=5 panic=1 error=2 warn=1 distinct=3",
+        ),
+        (
+            "test-summary",
+            vec![test_p.to_string_lossy().into()],
+            "passed=2 failed=1",
+        ),
+        (
+            "diff-stat",
+            vec![diff_p.to_string_lossy().into()],
+            "files=1 +2 -1 [src/lib.rs:+2 -1]",
+        ),
     ];
 
     for (name, args, expect) in cases {
@@ -389,7 +422,12 @@ main x:n>n;sq x
     );
     assert!(!is_err, "ilo_block_run failed: {ran}");
     assert_eq!(ran["stdout"], "81");
-    assert!(ran["wire_human"].as_str().unwrap().contains("## Active Facts"));
+    assert!(
+        ran["wire_human"]
+            .as_str()
+            .unwrap()
+            .contains("## Active Facts")
+    );
 
     // 4. Tamper with saved block source -> MUST fail closed (ILO-R702) before running!
     let saved_src = blocks_dir.join("square-num").join("source.@");
@@ -428,9 +466,18 @@ unrelated z:n>n;*z 99
     let slice = &sliced["slice"];
     assert_eq!(slice["root"], "top");
     let edges = slice["signature_edges"].as_object().unwrap();
-    assert!(edges.contains_key("mid"), "must retain transitive edge 'mid'");
-    assert!(edges.contains_key("leaf"), "must retain transitive edge 'leaf'");
-    assert!(!edges.contains_key("unrelated"), "must exclude unrelated function");
+    assert!(
+        edges.contains_key("mid"),
+        "must retain transitive edge 'mid'"
+    );
+    assert!(
+        edges.contains_key("leaf"),
+        "must retain transitive edge 'leaf'"
+    );
+    assert!(
+        !edges.contains_key("unrelated"),
+        "must exclude unrelated function"
+    );
 
     // 6. `check` with `format: "wire_human"` emits dual-render Fix Plan
     let (is_err, md, chk) = mcp.call_tool(

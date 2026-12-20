@@ -3,7 +3,7 @@
   "displayName": "ilo Language",
   "description": "Syntax highlighting and editor support for ilo, the token-optimised programming language for AI agents.",
   "publisher": "ilo-lang",
-  "version": "0.12.0",
+  "version": "2.0.0",
   "license": "MIT",
   "private": false,
   "type": "module",

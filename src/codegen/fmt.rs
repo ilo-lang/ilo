@@ -244,10 +244,7 @@ fn fmt_stmt_rt(stmt: &Stmt) -> String {
             }
         }
         Stmt::Match { subject, arms } => {
-            let subj = subject
-                .as_ref()
-                .map(fmt_expr_rt)
-                .unwrap_or_default();
+            let subj = subject.as_ref().map(fmt_expr_rt).unwrap_or_default();
             let arms_s: Vec<String> = arms
                 .iter()
                 .map(|a| format!("{}:{}", fmt_pattern(&a.pattern), fmt_body_rt(&a.body)))
@@ -258,7 +255,11 @@ fn fmt_stmt_rt(stmt: &Stmt) -> String {
             binding,
             collection,
             body,
-        } => format!("@{binding} {}{{ {} }}", fmt_expr_rt(collection), fmt_body_rt(body)),
+        } => format!(
+            "@{binding} {}{{ {} }}",
+            fmt_expr_rt(collection),
+            fmt_body_rt(body)
+        ),
         Stmt::ForRange {
             binding,
             start,
@@ -356,10 +357,7 @@ fn fmt_expr_rt(expr: &Expr) -> String {
             format!("[{}]", items_s.join(", "))
         }
         Expr::Match { subject, arms } => {
-            let subj = subject
-                .as_deref()
-                .map(fmt_expr_rt)
-                .unwrap_or_default();
+            let subj = subject.as_deref().map(fmt_expr_rt).unwrap_or_default();
             let arms_s: Vec<String> = arms
                 .iter()
                 .map(|a| format!("{}:{}", fmt_pattern(&a.pattern), fmt_body_rt(&a.body)))

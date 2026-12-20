@@ -210,7 +210,9 @@ pub fn compute_tests_digest(program: &ast::Program, transcript: &[Value]) -> Str
 /// `.@`/`.ilo` files referenced from `source_path`. Returns `Ok(None)` when the
 /// source has no file imports (preserving exact compatibility with single-file
 /// receipts). Fails closed if an imported file is missing or unreadable.
-pub fn compute_transitive_imports_digest(source_path: &Path) -> Result<Option<String>, ReceiptError> {
+pub fn compute_transitive_imports_digest(
+    source_path: &Path,
+) -> Result<Option<String>, ReceiptError> {
     let mut visited = std::collections::BTreeSet::<PathBuf>::new();
     let mut entries = Vec::<(String, String)>::new();
     let root_canon = resolve_path_best_effort(source_path);
@@ -246,12 +248,23 @@ pub fn compute_transitive_imports_digest(source_path: &Path) -> Result<Option<St
         })?;
         let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
             .into_iter()
-            .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+            .map(|(t, r)| {
+                (
+                    t,
+                    ast::Span {
+                        start: r.start,
+                        end: r.end,
+                    },
+                )
+            })
             .collect();
         let (program, _) = parser::parse(token_spans);
         let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
         for decl in &program.declarations {
-            if let ast::Decl::Use { path: import_rel, .. } = decl {
+            if let ast::Decl::Use {
+                path: import_rel, ..
+            } = decl
+            {
                 let candidate = {
                     let p = base_dir.join(import_rel);
                     if p.is_file() {

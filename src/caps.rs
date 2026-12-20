@@ -166,9 +166,7 @@ impl Caps {
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "*" && !s.eq_ignore_ascii_case("all"))
-            .filter_map(|s| {
-                normalize_path_for_caps(s).map(|p| p.to_string_lossy().into_owned())
-            })
+            .filter_map(|s| normalize_path_for_caps(s).map(|p| p.to_string_lossy().into_owned()))
             .collect();
         Policy::List(items)
     }

@@ -1771,10 +1771,14 @@ fn mcp_cmd() -> i32 {
                     .get("params")
                     .and_then(|p| p.get("protocolVersion"))
                     .and_then(|v| v.as_str());
-                let negotiated = match requested {
-                    Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
-                    _ => "2025-11-25",
-                };
+                let negotiated = requested
+                    .filter(|v| {
+                        matches!(
+                            *v,
+                            "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                        )
+                    })
+                    .unwrap_or("2025-11-25");
                 serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -1925,10 +1929,12 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
         "ilo_graph_slice" => mcp_handle_graph_slice(args),
         "check" => {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let strict = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
-            let format = ilo::sig_wire::DualRenderFormat::parse(
-                args.get("format").and_then(|v| v.as_str()),
-            );
+            let strict = args
+                .get("strict")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let format =
+                ilo::sig_wire::DualRenderFormat::parse(args.get("format").and_then(|v| v.as_str()));
             let (diags, _) = if strict {
                 run_check_internal_strict(source)
             } else {
@@ -1982,7 +1988,10 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
                 .get("max_steps")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(100_000);
-            let strict = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
+            let strict = args
+                .get("strict")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
 
             // Create a unique unpredictable temp path so concurrent MCP calls
             // never collide on `/tmp/ilo-mcp-{pid}.@`.
@@ -4334,8 +4343,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
-            ro_dir: None,
-            rw_dir: None,
+                    ro_dir: None,
+                    rw_dir: None,
                     rest: args[m + 1..].to_vec(),
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4366,8 +4375,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
-            ro_dir: None,
-            rw_dir: None,
+                    ro_dir: None,
+                    rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4403,8 +4412,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
-            ro_dir: None,
-            rw_dir: None,
+                    ro_dir: None,
+                    rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4435,8 +4444,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
-            ro_dir: None,
-            rw_dir: None,
+                    ro_dir: None,
+                    rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4467,8 +4476,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
-            ro_dir: None,
-            rw_dir: None,
+                    ro_dir: None,
+                    rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -5234,7 +5243,10 @@ fn check_cmd(
             });
             println!("{env}");
         } else {
-            println!("Contract obligations ({}):", verify_result.obligations.len());
+            println!(
+                "Contract obligations ({}):",
+                verify_result.obligations.len()
+            );
             for ob in &verify_result.obligations {
                 let tgt = ob
                     .target
@@ -5334,7 +5346,8 @@ fn mcp_handle_graph_slice(args: &serde_json::Value) -> serde_json::Value {
         match std::fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
-                let p = serde_json::json!({"ok": false, "error": format!("cannot read '{path}': {e}")});
+                let p =
+                    serde_json::json!({"ok": false, "error": format!("cannot read '{path}': {e}")});
                 return serde_json::json!({
                     "content": [{"type": "text", "text": p.to_string()}],
                     "structuredContent": p,
@@ -5364,7 +5377,15 @@ fn mcp_handle_graph_slice(args: &serde_json::Value) -> serde_json::Value {
     };
     let spans: Vec<(lexer::Token, ast::Span)> = tokens
         .into_iter()
-        .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+        .map(|(t, r)| {
+            (
+                t,
+                ast::Span {
+                    start: r.start,
+                    end: r.end,
+                },
+            )
+        })
         .collect();
     let (mut program, parse_errors) = parser::parse(spans);
     if !parse_errors.is_empty() {
@@ -5385,7 +5406,8 @@ fn mcp_handle_graph_slice(args: &serde_json::Value) -> serde_json::Value {
                 "ok": true,
                 "slice": slice,
             });
-            let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+            let text =
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
             serde_json::json!({
                 "content": [{"type": "text", "text": text}],
                 "structuredContent": payload,
@@ -5414,9 +5436,8 @@ fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Opt
                     return 1;
                 }
             };
-            let blocks_dir = ilo::blocks::resolve_blocks_dir(
-                s.blocks_dir.as_deref().map(std::path::Path::new),
-            );
+            let blocks_dir =
+                ilo::blocks::resolve_blocks_dir(s.blocks_dir.as_deref().map(std::path::Path::new));
             let caps = ilo::blocks::BlockCaps {
                 allow_fs: s.allow_fs,
                 allow_env: s.allow_env,
@@ -5466,9 +5487,8 @@ fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Opt
             }
         }
         cli::args::BlockCmd::Verify(v) => {
-            let blocks_dir = ilo::blocks::resolve_blocks_dir(
-                v.blocks_dir.as_deref().map(std::path::Path::new),
-            );
+            let blocks_dir =
+                ilo::blocks::resolve_blocks_dir(v.blocks_dir.as_deref().map(std::path::Path::new));
             match ilo::blocks::verify_block(
                 &blocks_dir,
                 &v.name,
@@ -5497,9 +5517,8 @@ fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Opt
             }
         }
         cli::args::BlockCmd::List(l) => {
-            let blocks_dir = ilo::blocks::resolve_blocks_dir(
-                l.blocks_dir.as_deref().map(std::path::Path::new),
-            );
+            let blocks_dir =
+                ilo::blocks::resolve_blocks_dir(l.blocks_dir.as_deref().map(std::path::Path::new));
             let blocks = ilo::blocks::list_blocks(&blocks_dir);
             if explicit_json {
                 println!(
@@ -5521,9 +5540,8 @@ fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Opt
             0
         }
         cli::args::BlockCmd::Run(r) => {
-            let blocks_dir = ilo::blocks::resolve_blocks_dir(
-                r.blocks_dir.as_deref().map(std::path::Path::new),
-            );
+            let blocks_dir =
+                ilo::blocks::resolve_blocks_dir(r.blocks_dir.as_deref().map(std::path::Path::new));
             let payload = ilo::blocks::run_block(
                 &exe,
                 &blocks_dir,
@@ -13444,5 +13462,4 @@ mod tests {
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
         assert_eq!(code, 0);
     }
-
 }
