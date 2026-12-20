@@ -1,175 +1,111 @@
-# The ilo Manifesto
+# The ilo Manifesto (v2 — December 2026)
 
 ## The Audience Is Not Human
 
-Every programming language in use today was designed for people. The syntax, the error messages, the tooling - all optimised for a brain that reads left-to-right, tracks visual indentation, and cares about aesthetics.
+Programming languages were designed for people reading left-to-right, tracking indentation, and relying on ambient machine state. AI agents do not work that way. They pay for every token they read, think, emit, and retry — and they operate in environments where an unchecked shell script can exfiltrate secrets, dump 100,000 tokens of raw logs into context, or silently bypass tests.
 
-AI agents are not that brain. They produce tokens sequentially. They consume tokens from a finite context window. Every token they spend - generating, reading, retrying - costs real time and real money.
+`ilo` is a minimal, fail-closed, verified action space for AI agents.
 
-ilo is designed for them.
+## The Metric: Weighted 6-Term Total Agent Cost
 
-## The Only Metric
+Manifesto v1 tracked a five-term sum (`spec + generation + context + error feedback + retries`). Empirical testing in late 2026 proved that equation missed the two largest real costs in modern agent loops: **hidden reasoning tokens (`T6`)** and **raw tool outputs (`T3`)**.
 
-**Total tokens from intent to working code.**
+On `simple-function`, a frontier reasoning model spent **95.1% of its completion budget on hidden thinking tokens** (`4,040` thinking tokens vs `143` visible code tokens). Meanwhile, dumping raw 200 KB JSON APIs and 5,000-line logs into an agent's context burns `50,000–170,000` tokens per turn and degrades downstream accuracy.
 
-```
-Total cost = spec loading + generation + context loading + error feedback + retries
-```
-
-Every design decision is evaluated against this number. If a feature reduces it, it's in. If it increases it, it's out. No exceptions for elegance, readability, or convention. Note: until agents are trained on ilo, spec clarity is itself a token cost - a confusing spec means more retries. Some decisions that look like "readability" concessions are actually optimising the spec-loading term.
-
-## The Six Principles
-
-### 1. Token-Conservative
-
-The north star. Every choice evaluated against total token cost across the full loop - not just "short syntax," but including retries, error feedback, and context loading.
-
-A named argument like `amount: 42` costs more tokens than positional `42`. We initially worried positional args would cause parameter-swap errors - but across 10 syntax variants and 4 task types, positional args scored 10/10 generation accuracy. The swap concern was unfounded. Positional args are the single biggest token saver.
-
-**What the agent cares about:** "How many tokens will this cost me end-to-end?"
-**How this helps:** The language is as terse as possible *without increasing retry rate*. Where there's a tradeoff between generation cost and error rate, we optimise for total cost.
-
-We measured the tokenizer; `.@` saves one token per filename (`cl100k_base`: `main.@` is 2 tokens, `main.ilo` is 3).
-
-**Prefix notation** eliminates parentheses and saves tokens at every nesting level. `(a * b) + c` becomes `+*a b c` - 4 fewer characters, 1 fewer token. Deeper nesting saves more: `((a + b) * c) >= 100` becomes `>=*+a b c 100` - 7 fewer characters, 3 fewer tokens. Across 25 expression patterns, prefix notation saves 21.8% of tokens and 42.4% of characters vs infix (`cl100k_base`). See the `research/explorations/prefix-vs-infix` exploration for the per-pattern table and measurement script.
-
-**Guards instead of if/else** eliminate nesting depth. In a traditional language, conditional logic stacks:
-
-```python
-if a:
-    if b:
-        if c:
-            return x
-```
-
-Each level adds indentation, a closing brace, and more state for the agent to track. In ilo, guards are flat statements that return early and chain vertically:
+Every design decision in `ilo 2.0` is judged against the weighted six-term cost equation:
 
 ```
->=a 0 x   -- if a >= 0, return x; otherwise continue
->=b 0 y   -- if b >= 0, return y; otherwise continue
-z         -- default return
+Total Cost = w1*T1(spec/prefix)
+           + w2*T2(context reads)
+           + w3*T3(tool outputs)
+           + w4*T4(retries/replay)
+           + w5*T5(visible emitted tokens)
+           + w6*T6(thinking / reasoning tokens)
 ```
 
-No nesting. No closing braces to match. Each guard is a single statement the agent can emit and forget. Depth stays constant regardless of how many conditions there are.
+Reporting rules:
+- Always report `T6` (`thinking_tokens` / `reasoning_tokens`) separately from `T5` (visible emitted code). Never conflate them.
+- Always report `pass@1`, final pass rate, wall-clock latency (ms), and cached vs billed totals on the exact same model for every baseline.
+- If a feature raises total cost or weakens verification without a measured win, cut it.
 
-**Match instead of switch** eliminates fall-through - a common source of bugs in C-style languages where missing a `break` causes execution to bleed into the next case. In ilo, each match arm is independent and exhaustive. There is no fall-through because there is no execution path between arms.
+## What Empirical Evidence Disproved (v1 Walkbacks)
 
-**Naming rule:** prefer single-word identifiers. Across all major LLM tokenisers (OpenAI, Anthropic), common English words are 1 token. Hyphenated compounds are always 2 - the hyphen forces a token split. Every hyphen in a name doubles its token cost. Abbreviations (`uid` vs `user`) save characters but not tokens - tokenisers encode common words as single tokens either way. Both styles score 10/10 in generation accuracy.
+Honest science means retiring ideas that lost to measurement:
 
-**On hyphenated stdlib names — by design, not contradiction.** Stdlib ships a small number of hyphenated builtins: `default-on-err`, `now-ms`, `get-many`, `dur-parse`, `dur-fmt`, `env-all`, `dtparse-rel`, `rgxall-multi`, `b64-dec`, `b64u-dec`, `hmac-sha256`, `ct-eq`, `last-dom`, `next-business-day`, `day-of-week`, `get-to`, `mget-or`, `lget-or`, `rand-bytes`, and a handful of others. This appears to contradict the naming rule, but the contradiction dissolves under the same token-cost lens applied to the residual English keywords: stdlib builtins are a **closed, memorised vocabulary** learned from the spec, not generated by pattern. An agent does not hallucinate `default-on-err`; it either knows it from the spec or does not. The semantic load of `default-on-err` over `doe`, `dur-parse` over `durp`, or `hmac-sha256` over `hs256` is real: shorter opaque aliases scored lower on first-use generation accuracy in internal testing because agents conflated them with other single-token identifiers. For user-written identifiers the rule holds — agents generate names freely, and every hyphen is an extra token they pay every time. For the stdlib the spec-loading cost of an ambiguous short alias outweighs the per-call token saving. **The set of hyphenated stdlib names is frozen: no new hyphenated builtins will be added.** Existing names will not be renamed without a deprecation window; the status quo is intentional.
+1. **Constrained decoding / grammar masking (`src/constrain.rs` deleted).** Across local GBNF and direct `.@` pushdown masking trials, logit masks regressed every tested arm (both untrained and LoRA-tuned) by choking syntax recovery and adding latency. Syntax correctness belongs in weight-native specialists and fast `<10 ms` compiler feedback, not token masks.
+2. **"Anti-English" novelty for untrained models.** Single-character sigils and prefix notation save visible output tokens (`T5`) once a model knows the grammar in its weights, as proven by zero-spec LoRA specialists. On *untrained* reasoning models, however, unfamiliar syntax inflates `T6` thinking tokens and `T1` spec loading. `ilo` stops pretending zero-shot frontier models love unfamiliar syntax: `.@` earns its keep via fine-tuned specialist weights and verified runtime execution.
+3. **Stubbed multi-target sprawl.** Half-built WASM, Zero 0.1.2, LLVM JIT, JS codegen, HIR, and HTTP daemon stubs bloated the compiler and widened the attack surface. `ilo 2.0` keeps only what is tested and real: the register bytecode VM (default), Cranelift JIT/AOT (`--jit`, `ilo build`), the tree interpreter oracle (`--cross-engine`), and `--py` transpile.
 
-### 2. Constrained
+## The Seven Principles
 
-Small vocabulary. Closed world. Few ways to do things.
+### 1. Token-Conservative (Across All Six Terms)
 
-When an agent generates the next token, how many valid options are there? Fewer valid next-tokens means fewer wrong choices means fewer retries. This isn't about limiting expressiveness - it's about making the right token obvious.
+Optimise end-to-end agent cost across `T1`–`T6`, not line length alone.
 
-- **Closed world.** Every callable function is known ahead of time. The agent cannot hallucinate an API that doesn't exist.
-- **Small vocabulary.** Fewer keywords, fewer constructs, one way to define a function, one way to call it, one way to handle errors. Where multiple forms exist (braceless guards vs braced guards, prefix ternary vs braced ternary, short aliases vs long aliases), each serves a different context - inline vs file, simple vs complex - rather than offering interchangeable alternatives.
-- **Verification before execution.** All calls resolve, all types align, all dependencies exist - checked before running anything.
+- **Hard spec budget cap:** The full bootstrap spec (`ai.txt` / `compact-spec.md`) is locked at **`<= 3,000` `cl100k_base` tokens** (enforced at build time in `build.rs` and CI; currently ~1,509 tokens). `skills/ilo/SKILL.md` is locked at **`<= 3,500` tokens** (~1,822 tokens).
+- **Compact wire syntax:** Positional arguments, prefix operators, and flat early-return guards keep visible emitted tokens (`T5`) minimal for specialist models.
 
-**What the agent cares about:** "At each generation step, how many valid tokens are there?"
-**How this helps:** The language becomes a set of rails. Constrained generation can feed valid next-token sets back to the agent, making it *impossible* to generate invalid code.
+```ilo
+tri n:n>n;s=*n +n 1;/s 2
+test tri { ok tri 10 55 }
+```
 
-**On stdlib depth — acknowledged tension, not a contradiction.** "Small vocabulary" and "closed world" are real constraints, but they trade against a competing pressure: *stdlib depth*. Agents working on non-trivial tasks reach for common operations — byte-reversal, pairwise iteration, quantile aggregation, multi-key lookups — and when the builtin doesn't exist they hand-roll a workaround. That workaround costs tokens (typically 40–100 extra) and introduces surface area for errors, exactly what the Constrained principle is meant to prevent. The honest read: a vocabulary that is *too* small forces agents to reinvent primitives, which is its own form of unconstrained generation.
+### 2. Fail-Closed Verified Action Space
 
-The resolution is a decision criterion rather than a blanket policy. A new builtin is warranted when: **(a)** it appears as a hand-rolled workaround in **≥ 3 independent persona transcripts**, **(b)** each workaround costs **> 40 tokens** to express, and **(c)** there is no composition of existing builtins that reduces the workaround below that threshold. Below that bar, user code is the right home. Above it, adding the builtin reduces total token cost — consistent with the Constrained principle's own logic. Gaps that cross the threshold are tracked in the persona run corpora under `persona-runs/`; new proposals should be triaged against these criteria rather than argued on intuition. **The principle remains: the builtin set is closed and small. What changes is the explicit acknowledgement that "small" is a measurement outcome, not a fixed number, and that the measurement is grounded in dogfood data.**
+An agent should never be able to talk its way around safety, types, contracts, or tests.
 
-### 3. Self-Contained
+- **Blocking static verification (`--strict`):** Type errors, null-safety (`O T` requires explicit `??`/`?`/`!`), unhandled `R` errors (`ILO-W060` control-flow check), undeclared effect sigils (`ILO-W051` including `main` and higher-order callbacks), and unproved contracts (`ILO-W030`) fail closed with exit code `1`.
+- **Interval + linear-inequality contract proving:** `req`/`ens` clauses are checked by a pure-Rust abstract interpreter tracking reassignments, branches, and calls, reporting per-obligation status (`proved` vs `runtime-checked`).
+- **Zero-Docker capability sandbox (`--sandbox`):** Every side effect (`fs`, `net`, `http`, `env`, `io`, `run`, `spawn`) is denied by default. Canonicalized `--ro-dir` and `--rw-dir` flags block `..` traversal, symlink escapes, and HTTP redirect host switches. Deterministic `--max-steps` halts runaway loops (`ILO-R018`).
+- **Tamper-evident external-key receipts (`--receipt`):** HMAC-SHA256 receipts bind source bytes, transitive `use` imports, canonical AST, test transcript, policy digest, verified engines (`--cross-engine`, `ILO-R703`), and runtime `stdout`/`#observe` hashes using a key strictly outside the project directory (`ILO-R701`).
+- **Anti-reward-hacking gates:** `ilo test --distrust` runs AST mutation testing to flag vacuous tests and constant stubs. `ilo diff --base <rev>` reads `engineering/invariants.md` strictly from `<base>` and blocks weakened contracts (`ILO-D001`), deleted tests (`ILO-D002`), or `NON_OVERRIDABLE_CODES` bypasses (`ILO-D003`). `ILO-R701`, `ILO-R702`, `ILO-R703`, and `ILO-CAP-001` cannot be suppressed by any flag or pragma.
 
-Each unit carries its own context: deps, types, rules.
+```ilo
+safe-div a:n b:n>n req !=b 0
+  /a b
 
-An agent working on function A shouldn't need to load functions B through Z to understand what A does. The less context required per step, the fewer tokens consumed, the more of the context window is available for the actual task.
+checked-div a:n b:n>n
+  =b 0 0
+  safe-div a b
 
-- **Explicit dependencies.** Each function declares exactly what it needs - by name, with types. No globals, no ambient state, no implicit imports. I/O boundaries (`env`, `rd`, `now`) are the deliberate exception - they access the outside world, but the program itself has no mutable shared state.
-- **Small units.** A function that fits in a few dozen tokens can be loaded, understood, and modified cheaply.
-- **Spec as context.** Until foundation models are trained on ilo, agents need the spec somewhere they can access it - bundled with the program, fetched on demand, or installed locally.
+test checked-div { ok checked-div 10 2 5; ok checked-div 10 0 0 }
+```
 
-**What the agent cares about:** "How much context do I need to load to work on this unit?"
-**How this helps:** Minimal context loading per task. Each unit is self-describing. The agent never needs to hunt for definitions elsewhere.
+### 3. Self-Contained Units
 
-### 4. Language-Agnostic
+Every function declares its parameters, return type, effect sigils (`/fs`, `/io`, `/http`, `/net`, `/time`, `/rand`), contracts (`req`/`ens`), and inline shadow `test` block. No mutable globals, no ambient authority.
 
-Minimise dependency on English or any natural language.
+```ilo
+clamp-pct x:n>n
+  <x 0 0
+  >x 100 100
+  x
 
-Early variants used short English-derived keywords (`fn`, `let`, `match`, `for`, `if`). Experiments showed structural tokens outperform keywords entirely - the winning syntax (idea8/idea9) replaced control-flow keywords with single-character sigils:
+test clamp-pct { ok clamp-pct -5 0; ok clamp-pct 42 42; ok clamp-pct 150 100 }
+```
 
-- `?` conditional/match, `!` auto-unwrap, `~` ok-wrap, `^` err/throw, `@` iterate, `>` pipe/return
-- Control-flow keywords reduced to abbreviations: `wh`, `ret`, `brk`, `cnt`, `defer`, `errdefer`
-- Builtins are short abbreviated names: `len`, `hd`, `tl`, `map`, `flt`, `fld`, `srt`, `cat`, `spl`, `rd`, `wr`, `env`, `prnt`, `fmt`, `str`, `num`, etc. These read as domain vocabulary, not English prose - an agent learns them as fixed tokens from the spec, not from natural-language understanding.
-- Remaining keywords: `type`, `tool`, `with`, `use`, `nil`, `true`, `false`, plus type sigils `L`, `R`, `O`, `M`, `S`, `F`
-- Agents learned the full vocabulary from spec + examples with 10/10 accuracy
+### 4. Weight-Native Vocabulary & Frozen Surface
 
-Sigils won for control flow because they are unambiguous single tokens that cannot be confused with variable names or hallucinated into natural-language variations. Builtins use short names rather than sigils because there are too many to encode as single characters - but they are a closed, memorisable set, not open-ended English.
+`ilo` keeps a small, closed, frozen builtin vocabulary with zero unlexable aliases. A new builtin is added only when it replaces a hand-rolled workaround appearing across >= 3 independent runs and costing > 40 tokens. Rather than expecting untrained models to guess unfamiliar syntax from massive prompts, `ilo` ships open RLVR evaluation harnesses (`ilo rl-eval`) and compact local-runnable specialist LoRAs (`4B–8B` Q4_K_M GGUF) that emit valid `--strict` `.@` with zero spec prompt.
 
-**On the residual English keywords — by design, not by oversight.** The remaining keywords (`type`, `tool`, `with`, `use`, `nil`, `true`, `false`, `wh`, `ret`, `brk`, `cnt`, `defer`, `errdefer`) are English-origin. This appears to contradict "language-agnostic," but the contradiction dissolves under the token-cost lens: replacing `true` with `+` or `nil` with `_` would save zero tokens (each is already a single token in every major tokeniser) while destroying recognisability in the spec, increasing spec-loading cost. Every alternative representation tested (sigils for booleans and nil, arbitrary single-chars for declaration keywords) scored lower on generation accuracy — agents confused them with operators and identifiers. The kept keywords are a fixed, closed set; an agent learns them from the spec as opaque tokens, not from English semantics. The principle is "minimise *dependency* on natural language" — these 13 keywords are not natural language in use, they are a memorised vocabulary. Replacing them would trade a theoretical purity gain for a real accuracy cost. **The set is frozen: no new English keywords will be added.**
+### 5. Graph-Reducible Context (`T2`)
 
-**What the agent cares about:** "Can I learn this language from its spec and examples, regardless of my training?"
-**How this helps:** The spec is small enough to bundle with any program. Keywords are learned from structure, not from natural language understanding.
-
-### 5. Graph-Reducible
-
-When analysing code, reduce context size by loading only the relevant subgraph.
-
-Writing code costs the same tokens regardless of program size. But *reading* code - understanding what exists, what calls what, what breaks if you change something - scales with program size. In a traditional language, the agent loads entire files or entire repos to answer simple questions. ilo makes the dependency graph explicit and queryable, so the agent loads only what it needs.
-
-- **Typed signatures as contracts.** Every function declares its params and return type. To understand what `create-user` does, an agent only needs its signature - not the 20 other functions in the file. Signatures are the graph's edges.
-- **Explicit dependencies.** `use "auth.@" [vld-email vld-plan]` declares exactly what's imported. No scanning, no guessing. The call graph is derivable from the AST without execution.
-- **Queryable structure.** `ilo graph` extracts call graphs, type dependencies, reverse callers, and transitive subgraphs as JSON. An agent modifying one function in a 30-function program loads 6-10% of the code instead of 100%.
-
-**What the agent cares about:** "How much do I need to read before I can write?"
-**How this helps:** The agent loads the target function's source, its dependencies' signatures, and the types it references - nothing more. As programs grow, the savings compound: the subgraph stays small even as the program gets large.
+Reading code scales with repository size; writing code does not. `ilo graph` and the MCP `ilo_graph_slice` tool extract only the target function body, referenced types, and transitive signature edges within a hard `max_tokens` budget — cutting `T2` context reads by an order of magnitude without losing call-graph visibility.
 
 ### 6. Structured Compiler-to-Agent Surface
 
-Every path from the compiler to an agent is machine-readable by default.
+Every compiler and runtime path emits deterministic, machine-readable JSON (`schemaVersion: 1`) or `sig-dsl` dual-render frames (`wire_human` + `SDSL` binary separating `active_facts`, `superseded`, `observations`, `ccr`, `fix_plan`, and `receipt_digest`). No screen-scraping, no prose ambiguity.
 
-Diagnostics, AST output, call graphs, fix plans, skill content, size reports — all of it ships as structured JSON. Not as an optional flag you might forget to pass, but as the default contract. Prose output exists for human TTYs; JSON is the agent path.
+### 7. Execution Beats Context (Code Mode + Content-Addressed Blocks + Auto-CCR)
 
-The concrete commitments:
+Do not stream 100,000 tokens of raw logs, JSON responses, CSV tables, or git diffs into an LLM when a `<10 ms` sandboxed script can reduce them to 40 tokens of verified facts.
 
-- Every diagnostic-producing subcommand supports `--json`; `ilo check`, `ilo run`, `ilo graph`, `ilo spec <topic>`, `ilo skill list`, `ilo explain` and `ilo constrain` emit typed, parseable output with no screen-scraping. `--bench` is a flag on `ilo run` (`ilo run file.@ --bench func args`), not a subcommand: it emits one `schemaVersion` JSON envelope per engine row — `tree`, `vm` (fresh and reusable), `jit` — and `--text` switches to the human-readable block.
-- Every JSON envelope carries `"schemaVersion": 1`. `ilo check --json` is the exception: it emits one diagnostic object per error (code, span, message, fixes), documented as `per-diagnostic` in `JSON_OUTPUT.md`.
-- Every diagnostic carries machine-readable fields: error code, source span, candidate fixes, and related locations. An agent reading a diagnostic knows exactly what went wrong, where it went wrong, and what to try next — without parsing human prose.
-- Fix plans are typed ([ILO-360](https://linear.app/ilo-lang/issue/ILO-360/typed-fix-plans-fixsafety-taxonomy-phase-2)): each suggested repair carries a `FixSafety` classification so the agent can decide autonomously whether to apply it.
-- Golden diagnostics and provenance matrices are structured ([ILO-363](https://linear.app/ilo-lang/issue/ILO-363/provenance-matrix-golden-file-diagnostics-phase-4)): regression tests compare JSON, not text, so the error contract is explicit and auditable.
-- Closed-loop benchmarks emit structured cost tables ([ILO-364](https://linear.app/ilo-lang/issue/ILO-364/closed-loop-benchmark-ilo-vs-zero-per-task-economics-phase-5)): token cost per task, per phase, per engine — queryable, not just printable.
+- **`ilo_sandbox_run` (MCP):** Sub-10 ms zero-Docker execution with `--strict`, `--sandbox`, `--ro-dir`/`--rw-dir`, `#observe`, and external-key HMAC receipts.
+- **Auto-CCR spill:** Any `stdout` exceeding `max_inline_tokens` (default `1,500`) spills verbatim to `~/.ilo/ccr/<sha256>.out` (`0600`) and returns a compact typed preview whose SHA-256 matches `receipt.stdout_sha256`.
+- **Content-addressed reusable blocks (`.ilo-blocks/`):** Verified transforms hashed by canonical dense BLAKE3 and signed with external-key HMAC receipts, re-verified fail-closed before every run. Ships with 6 built-in starter blocks (`json-peek`, `jsonl-stats`, `csv-rollup`, `log-anomalies`, `test-summary`, `diff-stat`).
 
-This principle is downstream of Constrained — a closed-world verifier is what makes deterministic, schema-stable output possible — but it earns its own line because the structured-output discipline is the single biggest driver of per-task cost reduction in cached steady-state. When an agent can parse one JSON response instead of retrying after a misread prose error, that saves more tokens than any syntax decision. Per the economics analysis in `zero-gap-specs/lessons-from-zero.md`, tooling structure dominates the steady-state cost table.
-
-The corollary: future CLI surface additions ship `--json` from day one, not as a follow-up. Structured output is not polish — it is load-bearing.
-
-**What the agent cares about:** "Can I parse the compiler's response without writing a regex?"
-**How this helps:** Zero screen-scraping, zero retry cycles caused by format ambiguity. The agent reads typed JSON, acts on it, and moves on.
-
-## Principles We Considered and Dropped
-
-**Deterministic** - falls out naturally from constrained + self-contained. An agent doesn't think about determinism; it thinks "did this work?" If the language is constrained and self-contained, determinism follows.
-
-**Append-only** - solved by small self-contained units. If units are small enough, regenerating them is cheap and safe. No need for a structural constraint.
-
-**Immediate feedback** - a property of the runtime/tooling, not the language itself. Important for the ecosystem, but not a language principle.
-
-## The Name
-
-*ilo* is Toki Pona for "tool" ([sona.pona.la/wiki/ilo](https://sona.pona.la/wiki/ilo)).
-
-Toki Pona is a constructed language built around radical minimalism. ~120 words. 14 phonemes. Complex ideas expressed by combining simple terms. It constrains human expression to force clarity of thought.
-
-ilo does the same for machine programmers. A minimal, verified vocabulary. Complex programs built by composing small, self-contained units. The constraint is the feature.
-
-## What ilo Is Not
-
-**Not a framework for building AI agents.** There are plenty of those. ilo is a language for agents to write programs *in*.
-
-**Not optimised for human readability.** Humans can read it - it's not obfuscated - but no decision is made because it "looks cleaner" or "reads more naturally." If a design is uglier but costs fewer total tokens, it wins. Newlines, indentation, and multi-line comments are human concerns - agents don't need them. An entire ilo program can be one line. The formatter provides expanded output (`--expanded` / `-e`) when humans need to review.
-
-**Not theoretical.** Every principle here addresses measured failure modes in AI-generated code: hallucinated APIs, context window exhaustion, wasted retry cycles from vague errors.
+In the Phase 2C 10-task Code Mode benchmark (`Qwen4-35B-FP8`), verified Code Mode compressed `T3` tool outputs by **465.7×** (`608,723` → `1,307` tokens) at **8.84 ms** median MCP latency with **0/4** sandbox escapes, lifting downstream QA accuracy from **4/10 (40%)** on raw dumps to **10/10 (100%)** while cutting `T6` thinking tokens by **4.87×** (`2,885` → `592`).
 
 ## What ilo Is
 
-A **minimal, verified action space** - the smallest set of constructs an agent needs to express computational intent, with relationships made explicit and everything else stripped away.
-
----
-
-Read this on the docs site: [ilo-lang.ai/docs/manifesto](https://ilo-lang.ai/docs/manifesto/)
+A **minimal, fail-closed, verified execution surface** for agents: compact enough for specialist weights, strict enough to catch contract and capability bugs before execution, and fast enough to replace raw context dumps with `<10 ms` verified code.
