@@ -25,19 +25,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-const BACKENDS: &[Backend] = &[
-    Backend::Cranelift,
-    Backend::Python,
-    Backend::Wasm,
-    Backend::Zero,
-];
+const BACKENDS: &[Backend] = &[Backend::Cranelift, Backend::Python];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 enum Backend {
     Cranelift,
     Python,
-    Wasm,
-    Zero,
 }
 
 impl Backend {
@@ -45,8 +38,6 @@ impl Backend {
         match self {
             Backend::Cranelift => "cranelift",
             Backend::Python => "python",
-            Backend::Wasm => "wasm",
-            Backend::Zero => "zero",
         }
     }
 }
@@ -94,28 +85,6 @@ fn python3_available() -> bool {
         .unwrap_or(false)
 }
 
-fn wasmtime_available() -> bool {
-    Command::new("wasmtime")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn zero_available() -> Option<PathBuf> {
-    if let Ok(out) = Command::new("which").arg("zero").output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-    }
-    let home = std::env::var("HOME").ok()?;
-    let candidate = PathBuf::from(home).join(".zero/bin/zero");
-    candidate.exists().then_some(candidate)
-}
-
 fn collect_cases() -> Vec<Case> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut paths: Vec<_> = std::fs::read_dir(&dir)
@@ -159,8 +128,6 @@ fn parse_case(path: &Path) -> Option<Case> {
                 match tag {
                     "cranelift" => skip.push(Backend::Cranelift),
                     "python" => skip.push(Backend::Python),
-                    "wasm" => skip.push(Backend::Wasm),
-                    "zero" => skip.push(Backend::Zero),
                     "all" => skip.extend(BACKENDS.iter().copied()),
                     _ => {}
                 }
@@ -308,75 +275,6 @@ fn run_python(case: &Case) -> Outcome {
     compare(case, &actual)
 }
 
-fn run_wasm(case: &Case) -> Outcome {
-    if !wasmtime_available() {
-        return Outcome::Skip("wasmtime not on PATH");
-    }
-    let tmp = tempfile_path("ilo-conf-wasm", ".wasm");
-    let out = match Command::new(ilo_binary())
-        .arg("build")
-        .arg(&case.path)
-        .arg("--wasm")
-        .arg("-o")
-        .arg(&tmp)
-        .arg(&case.func)
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => return Outcome::Fail(format!("spawn ilo build --wasm failed: {e}")),
-    };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        if is_unsupported(&stderr, &stdout) {
-            return Outcome::Unsupported("wasm emit unsupported".into());
-        }
-        return Outcome::Fail(format!("ilo build --wasm failed: {stderr}"));
-    }
-    let exec = match Command::new("wasmtime").arg(&tmp).args(&case.args).output() {
-        Ok(o) => o,
-        Err(e) => return Outcome::Fail(format!("wasmtime spawn failed: {e}")),
-    };
-    let actual = String::from_utf8_lossy(&exec.stdout).trim().to_string();
-    let _ = std::fs::remove_file(&tmp);
-    compare(case, &actual)
-}
-
-fn run_zero(case: &Case, zero_path: &Path) -> Outcome {
-    // Put zero's bin dir on PATH for the child so `ilo build --0bin` can find it.
-    let parent = zero_path.parent().map(|p| p.to_path_buf());
-    let tmp = tempfile_path("ilo-conf-zero", "");
-    let mut cmd = Command::new(ilo_binary());
-    cmd.arg("build")
-        .arg(&case.path)
-        .arg("--0bin")
-        .arg("-o")
-        .arg(&tmp);
-    if let Some(p) = parent {
-        let path = std::env::var("PATH").unwrap_or_default();
-        cmd.env("PATH", format!("{}:{}", p.display(), path));
-    }
-    let out = match cmd.output() {
-        Ok(o) => o,
-        Err(e) => return Outcome::Fail(format!("spawn ilo build --0bin failed: {e}")),
-    };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        if is_unsupported(&stderr, &stdout) {
-            return Outcome::Unsupported("zero emit unsupported".into());
-        }
-        return Outcome::Fail(format!("ilo build --0bin failed: {stderr}"));
-    }
-    let exec = match Command::new(&tmp).args(&case.args).output() {
-        Ok(o) => o,
-        Err(e) => return Outcome::Fail(format!("run zero binary failed: {e}")),
-    };
-    let actual = String::from_utf8_lossy(&exec.stdout).trim().to_string();
-    let _ = std::fs::remove_file(&tmp);
-    compare(case, &actual)
-}
-
 fn compare(case: &Case, actual: &str) -> Outcome {
     let expected = case.expected.trim();
     let actual = actual.trim();
@@ -401,8 +299,6 @@ fn tempfile_path(prefix: &str, suffix: &str) -> PathBuf {
 fn cross_backend_conformance() {
     let cases = collect_cases();
     assert!(!cases.is_empty(), "no conformance cases discovered");
-
-    let zero_path = zero_available();
 
     let mut stats: std::collections::HashMap<Backend, Stats> = std::collections::HashMap::new();
     for b in BACKENDS {
@@ -433,11 +329,6 @@ fn cross_backend_conformance() {
             let outcome = match backend {
                 Backend::Cranelift => run_cranelift(case),
                 Backend::Python => run_python(case),
-                Backend::Wasm => run_wasm(case),
-                Backend::Zero => match &zero_path {
-                    Some(p) => run_zero(case, p),
-                    None => Outcome::Skip("zero compiler not installed"),
-                },
             };
             match outcome {
                 Outcome::Pass => entry.pass += 1,

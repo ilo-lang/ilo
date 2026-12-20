@@ -1,45 +1,9 @@
 //! Pluggable codegen backends.
 //!
-//! Phase 5 Stage 5b. Defines the [`Backend`] trait that all codegen backends
-//! implement, plus shared [`Artefact`] and [`BackendError`] types. The first
-//! concrete impl is [`cranelift::CraneliftBackend`] (AOT native binary).
-//!
-//! Future stages add Python, WASM Component Model, and Zero backends behind
-//! the same trait.
-//!
-//! ## Shape
-//!
-//! ```ignore
-//! let backend = CraneliftBackend::default();
-//! let artefact = backend.emit(&hir, config)?;
-//! ```
-//!
-//! ## Why HIR is the input
-//!
-//! Every backend consumes [`hir::Program`](crate::hir::Program) — the typed
-//! intermediate representation produced by Stage 5a's `hir::lower` pass.
-//! This is the single contract between frontend and backends: the lowering
-//! pass lives once, backends are pluggable.
-//!
-//! Cranelift presently also needs the verified AST and the bytecode
-//! `CompiledProgram` because its codegen consumes bytecode, not HIR. Stage 5b
-//! threads those through [`cranelift::CraneliftConfig`] as a documented
-//! side-channel so the refactor stays byte-identical with pre-refactor
-//! output. Lowering Cranelift to consume HIR directly is a later-stage
-//! concern.
-//!
-//! ## Why backend `Config` is per-backend (associated type)
-//!
-//! Each backend's options are distinct (target triple for Cranelift, profile
-//! flag for Zero, component-model toggle for WASM). An associated type keeps
-//! configuration strongly typed at the call site instead of a `dyn Any`
-//! escape hatch.
-//!
-//! ## Why `BackendError::to_json` exists
-//!
-//! `ilo build --json` should emit structured failure output that an agent
-//! can parse without screen-scraping. The JSON shape is documented on
-//! [`BackendError::to_json`].
+//! Defines the [`Backend`] trait that codegen backends implement, plus shared
+//! [`Artefact`] and [`BackendError`] types. Active backends:
+//! - [`cranelift::CraneliftBackend`] (AOT native binary)
+//! - [`python::PythonBackend`] (Python transpile via `ilo build --py`)
 
 use crate::ast::Span;
 use std::io;
@@ -47,42 +11,19 @@ use std::path::PathBuf;
 
 pub mod cranelift;
 pub mod python;
-pub mod wasm;
-pub mod zero;
 
 /// A pluggable codegen backend.
-///
-/// Implementations live in `src/backend/<name>/`. The default install ships
-/// with the Cranelift backend; Stages 5c+ add Python, WASM, and Zero.
-///
-/// ## HIR-first contract (with side channels)
-///
-/// The `emit` signature is HIR-first by design so future stages can swap
-/// backends without touching `main.rs`. Two backends currently consume
-/// additional input via their per-backend `Config` rather than reading the
-/// HIR directly:
-///
-/// - **Cranelift** uses `CraneliftConfig.program: &CompiledProgram` (the
-///   VM-compiled bytecode) because the HIR doesn't yet carry the lowered
-///   control-flow shape Cranelift needs.
-/// - **Python** uses `PythonConfig.program: &Program` (the verified AST)
-///   because the HIR doesn't yet carry the expression-level surface
-///   (sum types, full match shapes) that Python transpile relies on.
-///
-/// Both side channels disappear once HIR grows. The `_hir` argument is
-/// still threaded through so callers can be HIR-only at the boundary.
 pub trait Backend {
-    /// Canonical identifier for the backend. Surfaces in diagnostics and
-    /// (Stage 5f) the `--backend <name>` CLI flag.
+    /// Canonical identifier for the backend.
     const NAME: &'static str;
 
     /// Per-backend configuration.
     type Config;
 
-    /// Produce the output artefact from the typed HIR.
+    /// Produce the output artefact from the verified AST.
     fn emit(
         &self,
-        hir: &crate::hir::Program,
+        program: &crate::ast::Program,
         config: Self::Config,
     ) -> Result<Artefact, BackendError>;
 }
@@ -104,9 +45,7 @@ pub struct Artefact {
 pub enum ArtefactKind {
     /// A native, executable binary linked for the host platform.
     NativeBinary,
-    /// A WASM module (`.wasm`).
-    Wasm,
-    /// A source file in some target language, e.g. `.py`, `.0`, `.c`.
+    /// A source file in some target language, e.g. `.py`.
     SourceFile {
         /// File extension without the leading dot.
         ext: String,
@@ -274,11 +213,11 @@ mod tests {
     fn backend_error_json_unsupported_feature() {
         let e = BackendError::UnsupportedFeature {
             feature: "mcp_tool".into(),
-            backend: "wasm",
+            backend: "python",
         };
         let v = e.to_json();
         assert_eq!(v["kind"], "unsupported_feature");
         assert_eq!(v["feature"], "mcp_tool");
-        assert_eq!(v["backend"], "wasm");
+        assert_eq!(v["backend"], "python");
     }
 }

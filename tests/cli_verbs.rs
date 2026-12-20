@@ -342,8 +342,8 @@ fn build_verb_no_args_prints_usage() {
     assert!(!ok);
     let combined = format!("{stdout}{stderr}");
     assert!(
-        combined.contains("ilo build") && combined.contains("--wasm"),
-        "build help should mention `ilo build` and the five forms; got stdout={stdout:?} stderr={stderr:?}"
+        combined.contains("ilo build") && combined.contains("--py"),
+        "build help should mention `ilo build` and `--py`; got stdout={stdout:?} stderr={stderr:?}"
     );
 }
 

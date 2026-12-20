@@ -65,7 +65,7 @@ impl Backend for CraneliftBackend {
     #[cfg(feature = "cranelift")]
     fn emit(
         &self,
-        _hir: &crate::hir::Program,
+        _program: &crate::ast::Program,
         config: Self::Config,
     ) -> Result<Artefact, BackendError> {
         let result = if config.bench {
@@ -108,7 +108,7 @@ impl Backend for CraneliftBackend {
     #[cfg(not(feature = "cranelift"))]
     fn emit(
         &self,
-        _hir: &crate::hir::Program,
+        _program: &crate::ast::Program,
         _config: Self::Config,
     ) -> Result<Artefact, BackendError> {
         Err(BackendError::UnsupportedFeature {
@@ -131,7 +131,7 @@ impl Backend for CraneliftBackend {
 /// free function rather than the trait method.
 #[cfg(feature = "cranelift")]
 pub fn emit<'a>(
-    _hir: &crate::hir::Program,
+    _program: &crate::ast::Program,
     config: CraneliftConfig<'a>,
 ) -> Result<Artefact, BackendError> {
     let result = if config.bench {

@@ -484,8 +484,8 @@ fn help_shows_usage() {
         stdout
     );
     assert!(
-        stdout.contains("ilo build <file.ilo> --wasm"),
-        "expected --wasm form in build help, got: {}",
+        stdout.contains("ilo build <file.@> --py"),
+        "expected --py form in build help, got: {}",
         stdout
     );
 }
@@ -1264,22 +1264,6 @@ fn run_default_float_result() {
     assert!(
         (val - 2.0 / 3.0).abs() < 1e-6,
         "expected ~0.666, got: {val}"
-    );
-}
-
-#[cfg(not(feature = "llvm"))]
-#[test]
-fn run_llvm_not_enabled() {
-    // --run-llvm when LLVM feature is disabled → error message (L348-349)
-    let out = ilo()
-        .args(["f x:n>n;*x 2", "--run-llvm", "f", "5"])
-        .output()
-        .expect("failed to run ilo");
-    assert!(!out.status.success(), "should fail when LLVM not enabled");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("LLVM") || stderr.contains("llvm") || stderr.contains("not enabled"),
-        "expected LLVM not enabled message, got: {stderr}"
     );
 }
 

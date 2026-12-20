@@ -314,60 +314,15 @@ fn version_cmd(as_json: bool) -> i32 {
     0
 }
 
-// ── Constrained decoding ──────────────────────────────────────────────────────
-
-fn constrain_cmd(c: cli::args::ConstrainArgs) -> i32 {
-    use cli::args::ConstrainMode;
-    let value = match c.mode {
-        ConstrainMode::States => ilo::constrain::state_machine_json(),
-        ConstrainMode::Masks => ilo::constrain::logit_masks_json(),
-        ConstrainMode::Completions => {
-            let file = match c.file {
-                Some(f) => f,
-                None => {
-                    eprintln!("error: --file is required for --mode completions");
-                    return 1;
-                }
-            };
-            let line = c.line.unwrap_or(1);
-            let col = c.col.unwrap_or(1);
-            let source = match std::fs::read_to_string(&file) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: cannot read '{}': {}", file, e);
-                    return 1;
-                }
-            };
-            ilo::constrain::completions_at_cursor(&source, line, col)
-        }
-    };
-    match serde_json::to_string_pretty(&value) {
-        Ok(s) => {
-            println!("{}", s);
-            0
-        }
-        Err(e) => {
-            eprintln!("error: failed to serialise: {}", e);
-            1
-        }
-    }
-}
-
 /// Build-time feature flags that affect runtime behaviour. Surfaced in the
 /// `--json` version output so agents can detect e.g. whether the JIT or
 /// MCP-tools feature is compiled in without having to probe with a sample
 /// program.
 fn features_list() -> Vec<&'static str> {
-    // Each entry is wrapped in `Option` so the cfg gates collapse to `None`
-    // when a feature is off without tripping `clippy::vec_init_then_push`.
-    let entries: [Option<&'static str>; 3] = [
+    let entries: [Option<&'static str>; 2] = [
         #[cfg(feature = "cranelift")]
         Some("cranelift"),
         #[cfg(not(feature = "cranelift"))]
-        None,
-        #[cfg(feature = "llvm")]
-        Some("llvm"),
-        #[cfg(not(feature = "llvm"))]
         None,
         #[cfg(feature = "tools")]
         Some("tools"),
@@ -974,493 +929,6 @@ fn collect_mcp_tool_decls(path: Option<&str>) -> Result<Vec<ast::Decl>, String> 
     Ok(vec![])
 }
 
-// ── `ilo httpd` subcommand ────────────────────────────────────────────────────
-//
-// Serves HTTP requests by calling a user-defined ilo handler function.
-//
-// Handler signature (ilo source):
-//   type Request{method:t;path:t;headers:M t t;body:t}
-//   type Response{status:n;headers:M t t;body:t}
-//   handler req:Request>Response; ...
-//
-// One thread is spawned per accepted connection (minimal thread-per-request
-// pool). No async runtime is required — the ilo interpreter is synchronous.
-//
-// TODO(ILO-59): add --allow-net cap check once the cap-flags PR lands.
-
-fn httpd_cmd(port: u16, handler_file: &str, func_name: &str) -> i32 {
-    use std::net::TcpListener;
-    use std::sync::Arc;
-
-    // ── Load and compile the handler program once ─────────────────────────────
-    let source = match std::fs::read_to_string(handler_file) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: cannot read handler file '{}': {}", handler_file, e);
-            return 1;
-        }
-    };
-
-    let tokens = match lexer::lex(&source) {
-        Ok(t) => t,
-        Err(e) => {
-            let d = Diagnostic::from(&e).with_source(source.clone());
-            eprint!("{}", AnsiRenderer { use_color: true }.render(&d));
-            return 1;
-        }
-    };
-    let token_spans: Vec<_> = tokens
-        .into_iter()
-        .map(|(t, r)| {
-            (
-                t,
-                ast::Span {
-                    start: r.start,
-                    end: r.end,
-                },
-            )
-        })
-        .collect();
-
-    let (mut program, parse_errors) = parser::parse(token_spans);
-    ast::resolve_aliases(&mut program);
-    ast::desugar_dot_var_index(&mut program);
-    program.source = Some(source.clone());
-
-    if !parse_errors.is_empty() {
-        for e in &parse_errors {
-            let d = Diagnostic::from(e).with_source(source.clone());
-            eprint!("{}", AnsiRenderer { use_color: true }.render(&d));
-        }
-        return 1;
-    }
-
-    // Resolve `use` imports relative to the handler file's directory, matching
-    // the `ilo run` / `ilo check` semantics so handlers can split logic across
-    // sibling modules (ILO-481).
-    let base_dir: Option<std::path::PathBuf> = std::path::Path::new(handler_file)
-        .canonicalize()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let mut visited = std::collections::HashSet::new();
-    if let Ok(canonical_file) = std::path::Path::new(handler_file).canonicalize() {
-        visited.insert(canonical_file);
-    }
-    let mut import_diagnostics: Vec<Diagnostic> = Vec::new();
-    program.declarations = resolve_imports(
-        program.declarations,
-        base_dir.as_deref(),
-        &mut visited,
-        &mut import_diagnostics,
-        BuildTarget::default(),
-    );
-    if !import_diagnostics.is_empty() {
-        for d in &import_diagnostics {
-            eprint!("{}", AnsiRenderer { use_color: true }.render(d));
-        }
-        return 1;
-    }
-
-    let vr = verify::verify(&program);
-    for w in &vr.warnings {
-        eprint!(
-            "{}",
-            AnsiRenderer { use_color: true }
-                .render(&Diagnostic::from(w).with_source(source.clone()))
-        );
-    }
-    if !vr.errors.is_empty() {
-        for e in &vr.errors {
-            eprint!(
-                "{}",
-                AnsiRenderer { use_color: true }
-                    .render(&Diagnostic::from(e).with_source(source.clone()))
-            );
-        }
-        return 1;
-    }
-
-    let program = Arc::new(program);
-    let func = func_name.to_string();
-
-    // ── Bind the TCP listener ─────────────────────────────────────────────────
-    let addr = format!("0.0.0.0:{}", port);
-    let listener = match TcpListener::bind(&addr) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("error: cannot bind to {}: {}", addr, e);
-            return 1;
-        }
-    };
-    eprintln!("ilo httpd listening on http://0.0.0.0:{}", port);
-
-    // ── Accept loop: one thread per connection ────────────────────────────────
-    for stream in listener.incoming() {
-        let stream = match stream {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("accept error: {}", e);
-                continue;
-            }
-        };
-        let program = Arc::clone(&program);
-        let func = func.clone();
-
-        std::thread::spawn(move || {
-            if let Err(e) = handle_http_connection(stream, &program, &func) {
-                eprintln!("connection error: {}", e);
-            }
-        });
-    }
-    0
-}
-
-/// Parse one HTTP/1.1 request from `stream`, call the ilo handler, write the response.
-fn handle_http_connection(
-    stream: std::net::TcpStream,
-    program: &ast::Program,
-    func_name: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use std::collections::HashMap;
-    use std::io::{BufRead, BufReader, Write};
-
-    let peer = stream
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_default();
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
-
-    // ── Parse request line ────────────────────────────────────────────────────
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let request_line = request_line.trim_end();
-
-    let mut parts = request_line.splitn(3, ' ');
-    let method = parts.next().unwrap_or("GET").to_string();
-    let path = parts.next().unwrap_or("/").to_string();
-    // HTTP version ignored for simplicity.
-
-    // ── Parse headers ─────────────────────────────────────────────────────────
-    let mut raw_headers: Vec<(String, String)> = Vec::new();
-    let mut content_length: usize = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        let line = line.trim_end();
-        if line.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_lowercase();
-            let val = v.trim().to_string();
-            if key == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            }
-            raw_headers.push((key, val));
-        }
-    }
-
-    // ── Read body ─────────────────────────────────────────────────────────────
-    let body = if content_length > 0 {
-        let mut buf = vec![0u8; content_length];
-        use std::io::Read;
-        reader.read_exact(&mut buf)?;
-        String::from_utf8_lossy(&buf).into_owned()
-    } else {
-        String::new()
-    };
-
-    // ── Build ilo Request record ───────────────────────────────────────────────
-    use interpreter::MapKey;
-    use interpreter::Value;
-
-    let mut hdr_map: HashMap<interpreter::MapKey, Value> = HashMap::new();
-    for (k, v) in &raw_headers {
-        hdr_map.insert(
-            MapKey::Text(k.clone()),
-            Value::Text(std::sync::Arc::new(v.clone())),
-        );
-    }
-
-    let mut req_fields: HashMap<String, Value> = HashMap::new();
-    req_fields.insert(
-        "method".to_string(),
-        Value::Text(std::sync::Arc::new(method.clone())),
-    );
-    req_fields.insert(
-        "path".to_string(),
-        Value::Text(std::sync::Arc::new(path.clone())),
-    );
-    req_fields.insert(
-        "headers".to_string(),
-        Value::Map(std::sync::Arc::new(hdr_map)),
-    );
-    req_fields.insert("body".to_string(), Value::Text(std::sync::Arc::new(body)));
-
-    let req_val = Value::Record {
-        type_name: "Request".to_string(),
-        fields: req_fields,
-    };
-
-    // ── Call handler ──────────────────────────────────────────────────────────
-    let result = interpreter::run(program, Some(func_name), vec![req_val]);
-
-    // ── Extract Response record ───────────────────────────────────────────────
-    let resp = match result {
-        Ok(v) => v,
-        Err(e) => {
-            let msg = format!("handler error: {}", e);
-            eprintln!("{}", msg);
-            let body = format!("Internal Server Error: {}\n", e);
-            let resp_bytes = format!(
-                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            writer.write_all(resp_bytes.as_bytes())?;
-            eprintln!("{} {} {} -> 500", peer, method, path);
-            return Ok(());
-        }
-    };
-
-    // Unwrap Result wrappers (handler may return R Response t)
-    let resp = match resp {
-        Value::Ok(inner) => *inner,
-        Value::Err(e) => {
-            let body = format!("Handler returned Err: {}\n", e);
-            let resp_bytes = format!(
-                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            writer.write_all(resp_bytes.as_bytes())?;
-            eprintln!("{} {} {} -> 500 (Err)", peer, method, path);
-            return Ok(());
-        }
-        other => other,
-    };
-
-    // Body shape: either a plain string, an eagerly-collected list of chunks,
-    // or a lazy line iterator whose chunks are pulled and written one at a
-    // time (true streaming / SSE, ILO-482).
-    enum BodyShape {
-        Plain(String),
-        Chunked(Vec<String>),
-        /// A pull-based line iterator. Each `next_line()` is written as its
-        /// own chunk and flushed immediately, so a handler can hold the
-        /// connection open and emit chunks as they are produced (e.g. tailing
-        /// a growing file, proxying an upstream SSE source) without buffering
-        /// the whole body first.
-        Lazy(interpreter::LazyLines),
-    }
-
-    let (status, resp_headers, body_shape) = match &resp {
-        Value::Record { fields, .. } => {
-            let status = match fields.get("status") {
-                Some(Value::Number(n)) => *n as u16,
-                _ => 200,
-            };
-            // body may be:
-            //   Text   → plain body (existing behaviour)
-            //   List   → chunked: each element is a chunk
-            //   FnRef/Closure → call it (no args) expecting a List, then chunk
-            let body_shape = match fields.get("body") {
-                Some(Value::Text(s)) => BodyShape::Plain((**s).clone()),
-                // Lazy line iterators (ILO-482): a handler returning
-                // `get-stream`/`for-line stdin` (or, once it lands, a
-                // file-tail iterator) gets each line written as its own chunk
-                // as the iterator yields, with no full-body buffering.
-                Some(Value::LazyHttpLines(h)) => {
-                    BodyShape::Lazy(interpreter::LazyLines::Http(h.clone()))
-                }
-                Some(Value::LazyStdinLines(h)) => {
-                    BodyShape::Lazy(interpreter::LazyLines::Stdin(h.clone()))
-                }
-                Some(Value::List(items)) => {
-                    let chunks = items.iter().map(|v| v.to_string()).collect();
-                    BodyShape::Chunked(chunks)
-                }
-                Some(Value::FnRef(name)) => {
-                    match interpreter::run(program, Some(name.as_str()), vec![]) {
-                        Ok(Value::List(items)) => {
-                            let chunks = items.iter().map(|v| v.to_string()).collect();
-                            BodyShape::Chunked(chunks)
-                        }
-                        Ok(Value::LazyHttpLines(h)) => {
-                            BodyShape::Lazy(interpreter::LazyLines::Http(h))
-                        }
-                        Ok(Value::LazyStdinLines(h)) => {
-                            BodyShape::Lazy(interpreter::LazyLines::Stdin(h))
-                        }
-                        Ok(other) => BodyShape::Plain(other.to_string()),
-                        Err(e) => BodyShape::Plain(format!("chunk-fn error: {}", e)),
-                    }
-                }
-                Some(Value::Closure { fn_name, .. }) => {
-                    match interpreter::run(program, Some(fn_name.as_str()), vec![]) {
-                        Ok(Value::List(items)) => {
-                            let chunks = items.iter().map(|v| v.to_string()).collect();
-                            BodyShape::Chunked(chunks)
-                        }
-                        Ok(Value::LazyHttpLines(h)) => {
-                            BodyShape::Lazy(interpreter::LazyLines::Http(h))
-                        }
-                        Ok(Value::LazyStdinLines(h)) => {
-                            BodyShape::Lazy(interpreter::LazyLines::Stdin(h))
-                        }
-                        Ok(other) => BodyShape::Plain(other.to_string()),
-                        Err(e) => BodyShape::Plain(format!("chunk-fn error: {}", e)),
-                    }
-                }
-                Some(other) => BodyShape::Plain(other.to_string()),
-                None => BodyShape::Plain(String::new()),
-            };
-            let resp_headers: Vec<(String, String)> = match fields.get("headers") {
-                Some(Value::Map(m)) => m
-                    .iter()
-                    .map(|(k, v)| {
-                        let ks = match k {
-                            MapKey::Text(s) => s.clone(),
-                            MapKey::Int(n) => n.to_string(),
-                        };
-                        let vs = match v {
-                            Value::Text(s) => (**s).clone(),
-                            other => other.to_string(),
-                        };
-                        (ks, vs)
-                    })
-                    .collect(),
-                _ => vec![],
-            };
-            (status, resp_headers, body_shape)
-        }
-        // Handler returned bare text — wrap as 200 OK text/plain
-        Value::Text(s) => (200u16, vec![], BodyShape::Plain((**s).clone())),
-        other => (200u16, vec![], BodyShape::Plain(other.to_string())),
-    };
-
-    let status_text = match status {
-        200 => "OK",
-        201 => "Created",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        500 => "Internal Server Error",
-        _ => "OK",
-    };
-
-    let has_content_type = resp_headers
-        .iter()
-        .any(|(k, _)| k.to_lowercase() == "content-type");
-
-    match body_shape {
-        BodyShape::Plain(resp_body) => {
-            let mut header_block = format!("HTTP/1.1 {} {}\r\n", status, status_text);
-            if !has_content_type {
-                header_block.push_str("Content-Type: text/plain; charset=utf-8\r\n");
-            }
-            for (k, v) in &resp_headers {
-                header_block.push_str(&format!("{}: {}\r\n", k, v));
-            }
-            header_block.push_str(&format!("Content-Length: {}\r\n", resp_body.len()));
-            header_block.push_str("Connection: close\r\n");
-            header_block.push_str("\r\n");
-            writer.write_all(header_block.as_bytes())?;
-            writer.write_all(resp_body.as_bytes())?;
-        }
-        BodyShape::Chunked(chunks) => {
-            // RFC 7230 §4.1 chunked transfer encoding.
-            let mut header_block = format!("HTTP/1.1 {} {}\r\n", status, status_text);
-            if !has_content_type {
-                header_block.push_str("Content-Type: text/plain; charset=utf-8\r\n");
-            }
-            for (k, v) in &resp_headers {
-                header_block.push_str(&format!("{}: {}\r\n", k, v));
-            }
-            header_block.push_str("Transfer-Encoding: chunked\r\n");
-            header_block.push_str("Connection: close\r\n");
-            header_block.push_str("\r\n");
-            writer.write_all(header_block.as_bytes())?;
-            for chunk in &chunks {
-                let data = chunk.as_bytes();
-                if !data.is_empty() {
-                    writer.write_all(format!("{:x}\r\n", data.len()).as_bytes())?;
-                    writer.write_all(data)?;
-                    writer.write_all(b"\r\n")?;
-                }
-            }
-            // Terminating chunk
-            writer.write_all(b"0\r\n\r\n")?;
-        }
-        BodyShape::Lazy(lines) => {
-            // Lazy streaming body (ILO-482): write the chunked header block,
-            // then pull each line from the iterator and flush it as its own
-            // chunk so the client sees data as soon as the handler produces
-            // it. The body is never fully buffered, so the connection can be
-            // held open indefinitely (SSE, long-poll, file tail).
-            let mut header_block = format!("HTTP/1.1 {} {}\r\n", status, status_text);
-            if !has_content_type {
-                header_block.push_str("Content-Type: text/plain; charset=utf-8\r\n");
-            }
-            for (k, v) in &resp_headers {
-                header_block.push_str(&format!("{}: {}\r\n", k, v));
-            }
-            header_block.push_str("Transfer-Encoding: chunked\r\n");
-            header_block.push_str("Connection: close\r\n");
-            header_block.push_str("\r\n");
-            writer.write_all(header_block.as_bytes())?;
-            writer.flush()?;
-
-            loop {
-                match lines.next_line() {
-                    Some(Ok(line)) => {
-                        // Re-attach the newline the line iterator strips, so a
-                        // client doing line-oriented reads (SSE) sees a record
-                        // boundary per chunk.
-                        let mut data = line.into_bytes();
-                        data.push(b'\n');
-                        // A failed write means the client hung up mid-stream.
-                        // Drop the iterator (closing any upstream connection /
-                        // file) and exit the thread cleanly rather than
-                        // panicking.
-                        if writer
-                            .write_all(format!("{:x}\r\n", data.len()).as_bytes())
-                            .and_then(|_| writer.write_all(&data))
-                            .and_then(|_| writer.write_all(b"\r\n"))
-                            .and_then(|_| writer.flush())
-                            .is_err()
-                        {
-                            eprintln!(
-                                "{} {} {} -> {} (client disconnected)",
-                                peer, method, path, status
-                            );
-                            return Ok(());
-                        }
-                    }
-                    Some(Err(e)) => {
-                        // Mid-stream read error from the source. Best effort:
-                        // close the chunked stream and stop.
-                        eprintln!("stream read error: {}", e);
-                        let _ = writer.write_all(b"0\r\n\r\n");
-                        let _ = writer.flush();
-                        return Ok(());
-                    }
-                    None => break,
-                }
-            }
-            // Terminating chunk.
-            let _ = writer.write_all(b"0\r\n\r\n");
-            let _ = writer.flush();
-        }
-    }
-
-    eprintln!("{} {} {} -> {}", peer, method, path, status);
-    Ok(())
-}
-
 // ── `ilo serv` subcommand ──────────────────────────────────────────────────
 
 /// Render a `Diagnostic` as a `serde_json::Value` for inclusion in serve responses.
@@ -1943,10 +1411,6 @@ fn compile_cmd(args: &[String]) -> i32 {
     let mut bench_mode = false;
     let mut as_json = false;
     let mut python_mode = false;
-    let mut wasm_mode = false;
-    let mut wasm_target_arg: Option<String> = None;
-    let mut zero_mode = false;
-    let mut zero_bin_mode = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1967,23 +1431,6 @@ fn compile_cmd(args: &[String]) -> i32 {
             "--py" => {
                 python_mode = true;
             }
-            "--wasm" => {
-                wasm_mode = true;
-            }
-            "--0" => {
-                zero_mode = true;
-            }
-            "--0bin" => {
-                zero_bin_mode = true;
-            }
-            "--target" => {
-                i += 1;
-                if i >= args.len() {
-                    eprintln!("Error: --target requires a target name (e.g. wasm32-component)");
-                    return 1;
-                }
-                wasm_target_arg = Some(args[i].clone());
-            }
             _ if source_arg.is_none() => {
                 source_arg = Some(&args[i]);
             }
@@ -1996,22 +1443,6 @@ fn compile_cmd(args: &[String]) -> i32 {
 
     if python_mode && bench_mode {
         eprintln!("Error: --py and --bench are mutually exclusive");
-        return 1;
-    }
-    if wasm_mode && (python_mode || bench_mode) {
-        eprintln!("Error: --wasm is mutually exclusive with --py / --bench");
-        return 1;
-    }
-    if wasm_target_arg.is_some() && !wasm_mode {
-        eprintln!("Error: --target only applies to --wasm builds");
-        return 1;
-    }
-    if zero_mode && zero_bin_mode {
-        eprintln!("Error: --0 and --0bin are mutually exclusive (--0bin already emits the source)");
-        return 1;
-    }
-    if (zero_mode || zero_bin_mode) && (python_mode || wasm_mode || bench_mode) {
-        eprintln!("Error: --0/--0bin is mutually exclusive with --py / --wasm / --bench");
         return 1;
     }
 
@@ -2044,26 +1475,10 @@ fn compile_cmd(args: &[String]) -> i32 {
         if python_mode {
             if source_arg.ends_with(".ilo") {
                 format!("{}.py", source_arg.trim_end_matches(".ilo"))
+            } else if source_arg.ends_with(".@") {
+                format!("{}.py", source_arg.trim_end_matches(".@"))
             } else {
                 "out.py".to_string()
-            }
-        } else if wasm_mode {
-            if source_arg.ends_with(".ilo") {
-                format!("{}.wasm", source_arg.trim_end_matches(".ilo"))
-            } else {
-                "out.wasm".to_string()
-            }
-        } else if zero_mode {
-            if source_arg.ends_with(".ilo") {
-                format!("{}.0", source_arg.trim_end_matches(".ilo"))
-            } else {
-                "out.0".to_string()
-            }
-        } else if zero_bin_mode {
-            if source_arg.ends_with(".ilo") {
-                source_arg.trim_end_matches(".ilo").to_string()
-            } else {
-                "a.out".to_string()
             }
         } else if source_arg.ends_with(".ilo") {
             source_arg.trim_end_matches(".ilo").to_string()
@@ -2157,114 +1572,18 @@ fn compile_cmd(args: &[String]) -> i32 {
 
     // `--py`: transpile to Python via the PythonBackend and short-circuit
     // before the bytecode/Cranelift pipeline runs.
-    //
-    // NOTE: like the Cranelift dispatch below, Python is a HIR-trait-surface
-    // call with a side channel. The `_hir` argument is threaded for
-    // signature parity, but the actual transpile reads `config.program`
-    // (the verified AST) because the current HIR doesn't carry the full
-    // expression-level surface Python emit needs (sum types, full match
-    // shapes, etc.). See `backend/python/mod.rs` module doc and the
-    // Backend trait doc for the wider story. The side channel is
-    // documented and intentional in 0.13.0; it disappears once HIR grows.
     if python_mode {
-        // Lower to HIR so the trait surface is HIR-first even if the Python
-        // backend currently ignores it. Keeps the dispatch site uniform with
-        // the Cranelift path.
-        let hir = match ilo::hir::lower(&program, &verify_result) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("HIR lowering error: {}", e);
-                return 1;
-            }
-        };
         let config = ilo::backend::python::PythonConfig {
             program: &program,
             output_path: std::path::PathBuf::from(&output),
         };
-        return match ilo::backend::python::emit(&hir, config) {
+        return match ilo::backend::python::emit(&program, config) {
             Ok(_artefact) => {
                 eprintln!("Compiled: {}", output);
                 0
             }
             Err(e) => {
                 eprintln!("Python transpile error: {}", e);
-                1
-            }
-        };
-    }
-
-    // `--wasm`: emit a WebAssembly module via the WasmBackend. The default
-    // target is wasm32-component (Component Model wrapper); `--target` lets
-    // the user pick wasm32-wasip1, wasm32-wasip2, or wasm32-unknown-unknown.
-    // See `backend/wasm/mod.rs` and `docs/wasm-capabilities.md` for the
-    // per-target capability matrix.
-    if wasm_mode {
-        let target = match wasm_target_arg.as_deref() {
-            None => ilo::backend::wasm::WasmTarget::Component,
-            Some(s) => match ilo::backend::wasm::WasmTarget::parse(s) {
-                Some(t) => t,
-                None => {
-                    eprintln!(
-                        "Error: unknown --target `{}`. Supported: wasm32-wasip1, wasm32-wasip2, wasm32-component, wasm32-unknown-unknown (alias wasm32-web)",
-                        s
-                    );
-                    return 1;
-                }
-            },
-        };
-        let hir = match ilo::hir::lower(&program, &verify_result) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("HIR lowering error: {}", e);
-                return 1;
-            }
-        };
-        let config = ilo::backend::wasm::WasmConfig {
-            target,
-            output_path: std::path::PathBuf::from(&output),
-            entry: func_name.map(|s| s.to_string()),
-        };
-        return match ilo::backend::wasm::emit(&hir, config) {
-            Ok(_artefact) => {
-                eprintln!("Compiled: {}", output);
-                0
-            }
-            Err(e) => {
-                eprintln!("WASM compile error: {}", e);
-                1
-            }
-        };
-    }
-
-    // `--0` / `--0bin`: emit Zero source (`.0`) via the ZeroBackend.
-    // `--0bin` chains through the pinned `zero` compiler (0.1.2) to produce
-    // a native binary. See `backend/zero/mod.rs` and
-    // `docs/zero-transpile-capabilities.md` for the capability matrix.
-    if zero_mode || zero_bin_mode {
-        let hir = match ilo::hir::lower(&program, &verify_result) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("HIR lowering error: {}", e);
-                return 1;
-            }
-        };
-        let mode = if zero_bin_mode {
-            ilo::backend::zero::ZeroMode::Binary
-        } else {
-            ilo::backend::zero::ZeroMode::Source
-        };
-        let config = ilo::backend::zero::ZeroConfig {
-            output_path: std::path::PathBuf::from(&output),
-            mode,
-            entry: func_name.map(|s| s.to_string()),
-        };
-        return match ilo::backend::zero::emit(&hir, config) {
-            Ok(_artefact) => {
-                eprintln!("Compiled: {}", output);
-                0
-            }
-            Err(e) => {
-                eprintln!("Zero transpile error: {}", e);
                 1
             }
         };
@@ -2336,18 +1655,6 @@ fn compile_cmd(args: &[String]) -> i32 {
         return 1;
     };
 
-    // Lower verified AST to HIR. The Cranelift backend ignores it today
-    // (Stage 5b uses bytecode via the config side-channel) but the dispatch
-    // surface is HIR-first so subsequent stages can swap backends without
-    // touching `main.rs`.
-    let hir = match ilo::hir::lower(&program, &verify_result) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("HIR lowering error: {}", e);
-            return 1;
-        }
-    };
-
     // AOT compile via the backend trait surface.
     let start = std::time::Instant::now();
     let config = ilo::backend::cranelift::CraneliftConfig {
@@ -2356,7 +1663,7 @@ fn compile_cmd(args: &[String]) -> i32 {
         output_path: &output,
         bench: bench_mode,
     };
-    let result = ilo::backend::cranelift::emit(&hir, config);
+    let result = ilo::backend::cranelift::emit(&program, config);
     let duration_ms = start.elapsed().as_millis();
     match result {
         Ok(_artefact) => {
@@ -2414,15 +1721,11 @@ fn compile_cmd(args: &[String]) -> i32 {
 fn print_build_help() {
     eprintln!("ilo build — compile an ilo program\n");
     eprintln!("Usage:");
-    eprintln!("  ilo build <file.ilo>              Native binary (default; Cranelift)");
-    eprintln!("  ilo build <file.ilo> --wasm       WebAssembly Component Model binary");
-    eprintln!("  ilo build <file.ilo> --0          Zero source (.0)");
-    eprintln!("  ilo build <file.ilo> --0bin       Native binary via the Zero compiler");
-    eprintln!("  ilo build <file.ilo> --py         Python source (.py)\n");
+    eprintln!("  ilo build <file.@>                Native binary (default; Cranelift)");
+    eprintln!("  ilo build <file.@> --py           Python source (.py)\n");
     eprintln!("Options:");
     eprintln!("  -o <path>          Output path (default: alongside the source)");
-    eprintln!("  --target <name>    For --wasm: wasm32-component (default),");
-    eprintln!("                     wasm32-wasip1, wasm32-wasip2, wasm32-unknown-unknown");
+    eprintln!("  --bench            Build native benchmark harness binary");
     eprintln!("  --help / -h        Show this help");
 }
 
@@ -2432,7 +1735,7 @@ fn print_build_help() {
 ///
 /// Implements the Model Context Protocol so any agent harness (Claude Code,
 /// Codex, Cursor, etc.) can add ilo as an MCP server and get typed access to
-/// check/run/explain/constrain/fix/skill without shell-scraping.
+/// check/run/explain/fix/skill/ilo_sandbox_run without shell-scraping.
 ///
 /// Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout.
 /// Protocol: initialize → tools/list → tools/call.
@@ -2515,19 +1818,6 @@ fn mcp_cmd() -> i32 {
                                     "code": {"type": "string", "description": "Error code (e.g. ILO-T004)"}
                                 },
                                 "required": ["code"]
-                            }
-                        },
-                        {
-                            "name": "constrain",
-                            "description": "Export grammar state machine for LLM constrained decoding.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "mode": {"type": "string", "enum": ["states", "masks", "completions"]},
-                                    "file": {"type": "string"},
-                                    "line": {"type": "integer"},
-                                    "col": {"type": "integer"}
-                                }
                             }
                         },
                         {
@@ -2726,43 +2016,6 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
                     code
                 ),
             };
-            serde_json::json!({
-                "content": [{"type": "text", "text": text}]
-            })
-        }
-        "constrain" => {
-            let mode = args
-                .get("mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("states");
-            // Export grammar — reuse the constrain logic
-            let result = match mode {
-                "masks" => ilo::constrain::logit_masks_json(),
-                "completions" => {
-                    let file = args.get("file").and_then(|v| v.as_str());
-                    let line = args
-                        .get("line")
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize)
-                        .unwrap_or(1);
-                    let col = args
-                        .get("col")
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize)
-                        .unwrap_or(1);
-                    if let Some(f) = file {
-                        if let Ok(source) = std::fs::read_to_string(f) {
-                            ilo::constrain::completions_at_cursor(&source, line, col)
-                        } else {
-                            serde_json::json!({"error": "cannot read file"})
-                        }
-                    } else {
-                        serde_json::json!({"error": "file required for completions mode"})
-                    }
-                }
-                _ => ilo::constrain::state_machine_json(),
-            };
-            let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
             serde_json::json!({
                 "content": [{"type": "text", "text": text}]
             })
@@ -2995,7 +2248,6 @@ fn extract_run_engine_flag(
     for arg in args {
         let candidate = match arg.as_str() {
             "--jit" => Some(cli::Engine::Cranelift),
-            "--run-llvm" => Some(cli::Engine::Llvm),
             "--vm" => Some(cli::Engine::Vm),
             "--run-vm" => {
                 saw_run_vm_alias = true;
@@ -3014,7 +2266,7 @@ fn extract_run_engine_flag(
     }
 
     if conflict {
-        return Err("error: --vm, --jit, --run-llvm are mutually exclusive".to_string());
+        return Err("error: --vm and --jit are mutually exclusive".to_string());
     }
 
     if saw_run_vm_alias {
@@ -4534,19 +3786,6 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
             if c.py {
                 args.push("--py".into());
             }
-            if c.wasm {
-                args.push("--wasm".into());
-            }
-            if let Some(ref t) = c.target {
-                args.push("--target".into());
-                args.push(t.clone());
-            }
-            if c.zero {
-                args.push("--0".into());
-            }
-            if c.zero_bin {
-                args.push("--0bin".into());
-            }
             if let Some(ref f) = c.func {
                 args.push(f.clone());
             }
@@ -4649,13 +3888,8 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
                 cli::args::SkillCmd::Show { name } => skill_show_cmd(&name, as_json),
             }
         }
-        Some(cli::Cmd::Httpd(h)) => {
-            let func = h.func.as_deref().unwrap_or("handler");
-            httpd_cmd(h.port, &h.handler, func)
-        }
         Some(cli::Cmd::Test(t)) => cli::test_runner::run(t, cli.global.explicit_json()),
         Some(cli::Cmd::Trace(t)) => cli::trace::run(t),
-        Some(cli::Cmd::Constrain(c)) => constrain_cmd(c),
         Some(cli::Cmd::Fix(f)) => fix_cmd(&f.source, f.write, cli.global.output_mode()),
         Some(cli::Cmd::Mcp) => mcp_cmd(),
         Some(cli::Cmd::Receipt(r)) => match r.cmd {
@@ -4976,7 +4210,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
     let (engine_flag, run_rest_start) = if args.len() > m {
         match args[m].as_str() {
             "--jit" => (Some(cli::Engine::Cranelift), m + 1),
-            "--run-llvm" => (Some(cli::Engine::Llvm), m + 1),
             "--vm" => (Some(cli::Engine::Vm), m + 1),
             "--run-vm" => {
                 emit_run_vm_alias_hint();
@@ -5003,7 +4236,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     run: false,
                     run_vm: false,
                     jit: false,
-                    run_llvm: false,
                     bench: true,
                     emit: None,
                     explain: false,
@@ -5034,7 +4266,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     run: false,
                     run_vm: false,
                     jit: false,
-                    run_llvm: false,
                     bench: false,
                     emit: None,
                     explain: true,
@@ -5070,7 +4301,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     run: false,
                     run_vm: false,
                     jit: false,
-                    run_llvm: false,
                     bench: false,
                     emit: target,
                     explain: false,
@@ -5101,7 +4331,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     run: false,
                     run_vm: false,
                     jit: false,
-                    run_llvm: false,
                     bench: false,
                     emit: None,
                     explain: false,
@@ -5132,7 +4361,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     run: false,
                     run_vm: false,
                     jit: false,
-                    run_llvm: false,
                     bench: false,
                     emit: None,
                     explain: false,
@@ -5175,7 +4403,6 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         run: false,
         run_vm: false,
         jit: false,
-        run_llvm: false,
         bench: false,
         emit: None,
         explain: false,
@@ -6296,7 +5523,6 @@ fn dispatch_run(
             cli::Engine::Cranelift => {
                 run_cranelift_engine(&program, rest, &source, mode, explicit_json)
             }
-            cli::Engine::Llvm => run_llvm_engine(&program, rest),
             cli::Engine::Vm => {
                 let (func_name, raw) = resolve_engine_func_name(&program, rest);
                 let run_args = parse_cli_args_typed(&program, func_name, raw);
@@ -6672,73 +5898,6 @@ fn run_cranelift_engine(
     }
 }
 
-/// LLVM JIT engine dispatch. Returns exit code.
-fn run_llvm_engine(_program: &ast::Program, rest: &[String]) -> i32 {
-    let func_name = rest.first().map(|s| s.as_str());
-    let jit_args: Vec<f64> = if rest.len() > 1 {
-        let mut args = Vec::new();
-        for a in &rest[1..] {
-            match a.parse::<f64>() {
-                Ok(v) => args.push(v),
-                Err(_) => {
-                    eprintln!("error: JIT argument '{}' is not a valid number", a);
-                    return 1;
-                }
-            }
-        }
-        args
-    } else {
-        vec![]
-    };
-
-    #[cfg(feature = "llvm")]
-    {
-        let compiled = match vm::compile(program) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("Compile error: {}", e);
-                return 1;
-            }
-        };
-        let target_name = func_name.unwrap_or(
-            compiled
-                .func_names
-                .first()
-                .map(|s| s.as_str())
-                .unwrap_or("main"),
-        );
-        let func_idx = match compiled.func_names.iter().position(|n| n == target_name) {
-            Some(i) => i,
-            None => {
-                eprintln!("undefined function: {}", target_name);
-                return 1;
-            }
-        };
-        let chunk = &compiled.chunks[func_idx];
-        let nan_consts = &compiled.nan_constants[func_idx];
-        match vm::jit_llvm::compile_and_call(chunk, nan_consts, &jit_args) {
-            Some(result) => {
-                if result == (result as i64) as f64 {
-                    println!("{}", result as i64);
-                } else {
-                    println!("{}", result);
-                }
-                0
-            }
-            None => {
-                eprintln!("LLVM JIT: function not eligible for compilation");
-                1
-            }
-        }
-    }
-    #[cfg(not(feature = "llvm"))]
-    {
-        let _ = (func_name, jit_args);
-        eprintln!("LLVM JIT not enabled. Build with: cargo build --features llvm");
-        1
-    }
-}
-
 /// Print the full help text (same as the old `ilo help` output).
 fn print_help() {
     println!("ilo — a programming language for AI agents\n");
@@ -6749,12 +5908,7 @@ fn print_help() {
     println!("  ilo <code> [args...]              Run (bytecode VM; use --jit for JIT)");
     println!("  ilo <file.@> [args...]           Run from file (.ilo also accepted)");
     println!("  ilo <code> func [args...]         Run a specific function");
-    println!("  ilo <code> --emit python          Transpile to Python");
-    println!("  ilo <code> --emit js              Transpile to JavaScript (ES modules)");
-    println!("  ilo build <file.ilo> --py         Transpile to Python source");
-    println!("  ilo build <file.ilo> --wasm       Compile to WASM (Component Model by default)");
-    println!("  ilo build <file.ilo> --0          Transpile to Zero source (.0)");
-    println!("  ilo build <file.ilo> --0bin       Transpile to Zero and build native binary");
+    println!("  ilo build <file.@> --py           Transpile to Python source");
     println!("  ilo <code> --explain / -x            Annotate each statement with its role");
     println!("  ilo <code> --dense / -d             Reformat (dense wire format)");
     println!("  ilo <code> --expanded / -e          Reformat (expanded human format)");
@@ -6795,18 +5949,12 @@ fn print_help() {
     println!("  ilo graph <file> --budget N         Limit to N tokens of source");
     println!("  ilo graph <file> --dot              Output as DOT (Graphviz)\n");
     println!("Compilation (`ilo build`):");
-    println!("  ilo build <file.ilo>              Native binary (Cranelift; default)");
-    println!("  ilo build <file.ilo> --wasm       WebAssembly Component Model");
-    println!("  ilo build <file.ilo> --0          Zero source (.0)");
-    println!("  ilo build <file.ilo> --0bin       Native binary via Zero");
-    println!("  ilo build <file.ilo> --py         Python source");
+    println!("  ilo build <file.@>                Native binary (Cranelift; default)");
+    println!("  ilo build <file.@> --py           Python source");
     println!("  See `ilo build --help` for all options.\n");
     println!("Examples:");
     println!("  ilo 'f x:n>n;*x 2' 5             Define and call f(5) → 10");
     println!("  ilo 'f xs:L n>n;len xs' 1,2,3     Pass a list → 3");
-    println!("  ilo program.ilo 10 20             Run file with arguments");
-    println!("  ilo 'f x:n>n;*x 2' --emit python Transpile to Python");
-    println!("  ilo 'f x:n>n;*x 2' --emit js     Transpile to JavaScript");
     println!("  ilo program.@ 10 20              Run file with arguments");
     println!("  ilo build foo.@ --py             Transpile to Python source");
 }
@@ -7705,16 +6853,6 @@ fn run_bench(
             .unwrap_or("main"),
     );
     let func_idx_jit = compiled.func_names.iter().position(|n| n == call_name_jit);
-    #[cfg(feature = "llvm")]
-    let jit_args: Vec<f64> = args
-        .iter()
-        .filter_map(|a| match a {
-            interpreter::Value::Number(n) => Some(*n),
-            _ => None,
-        })
-        .collect();
-    #[cfg(feature = "llvm")]
-    let all_numeric = jit_args.len() == args.len();
     let mut jit_cranelift_ns: Option<u128> = None;
     #[cfg(feature = "cranelift")]
     if let Some(fi) = func_idx_jit {
@@ -7788,68 +6926,6 @@ fn run_bench(
         });
         if let Some(d) = jit_err {
             return Err(d);
-        }
-    }
-
-    #[allow(unused_variables)]
-    let jit_llvm_ns: Option<u128> = None;
-    #[cfg(feature = "llvm")]
-    if let Some(fi) = func_idx_jit {
-        if all_numeric {
-            let chunk = &compiled.chunks[fi];
-            let nan_consts = &compiled.nan_constants[fi];
-            if let Some(jit_func) = vm::jit_llvm::compile(chunk, nan_consts) {
-                // `jit_llvm::call` returns `None` when the compiled entry
-                // does not accept this arity. The VM row above already
-                // measured this program, so a declined LLVM call skips the
-                // LLVM row instead of asserting the process dead.
-                'llvm: {
-                    for _ in 0..100 {
-                        if vm::jit_llvm::call(&jit_func, &jit_args).is_none() {
-                            break 'llvm;
-                        }
-                    }
-
-                    let start = Instant::now();
-                    let mut jit_result = 0.0f64;
-                    for _ in 0..iterations {
-                        match vm::jit_llvm::call(&jit_func, &jit_args) {
-                            Some(v) => jit_result = v,
-                            None => break 'llvm,
-                        }
-                    }
-                    let jit_dur = start.elapsed();
-                    let ns = jit_dur.as_nanos() / iterations as u128;
-                    jit_llvm_ns = Some(ns);
-
-                    let result_str = if jit_result == (jit_result as i64) as f64 {
-                        format!("{}", jit_result as i64)
-                    } else {
-                        format!("{}", jit_result)
-                    };
-                    if json {
-                        emit_bench_json(
-                            "llvm",
-                            None,
-                            &result_str,
-                            iterations,
-                            jit_dur.as_nanos() as f64 / 1e6,
-                            ns,
-                            silencer.as_ref(),
-                        );
-                    } else {
-                        bench_println(silencer.as_ref(), "LLVM JIT");
-                        bench_println(silencer.as_ref(), &format!("  result:     {}", result_str));
-                        bench_println(silencer.as_ref(), &format!("  iterations: {}", iterations));
-                        bench_println(
-                            silencer.as_ref(),
-                            &format!("  total:      {:.2}ms", jit_dur.as_nanos() as f64 / 1e6),
-                        );
-                        bench_println(silencer.as_ref(), &format!("  per call:   {}ns", ns));
-                        bench_println(silencer.as_ref(), "");
-                    }
-                }
-            }
         }
     }
 
@@ -7964,18 +7040,6 @@ print(f"__NS__={{_per}}")
             ),
         );
     }
-    if let Some(jit_ns) = jit_llvm_ns
-        && jit_ns > 0
-        && vm_reuse_ns > 0
-    {
-        bench_println(
-            silencer.as_ref(),
-            &format!(
-                "  LLVM JIT is {:.1}x faster than VM (reusable)",
-                vm_reuse_ns as f64 / jit_ns as f64
-            ),
-        );
-    }
     if let Some(py) = py_ns {
         if interp_ns > 0 && py > 0 {
             if interp_ns < py {
@@ -8042,18 +7106,6 @@ print(f"__NS__={{_per}}")
                 silencer.as_ref(),
                 &format!(
                     "  Cranelift JIT is {:.1}x faster than Python",
-                    py as f64 / jit_ns as f64
-                ),
-            );
-        }
-        if let Some(jit_ns) = jit_llvm_ns
-            && jit_ns > 0
-            && py > 0
-        {
-            bench_println(
-                silencer.as_ref(),
-                &format!(
-                    "  LLVM JIT is {:.1}x faster than Python",
                     py as f64 / jit_ns as f64
                 ),
             );
@@ -13111,7 +12163,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13147,7 +12198,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13187,7 +12237,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13224,7 +12273,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13259,7 +12307,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13296,7 +12343,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13333,7 +12379,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13552,25 +12597,6 @@ mod tests {
         let code = graph_cmd(&[path.to_string()]);
         assert_eq!(code, 0);
         std::fs::remove_file(path).ok();
-    }
-
-    // ── run_llvm_engine: no-llvm path ─────────────────────────────────────────
-
-    #[test]
-    fn run_llvm_engine_not_enabled_returns_one() {
-        // Without the llvm feature, run_llvm_engine returns 1 with an error message.
-        let program = make_program("f x:n>n;*x 2");
-        let code = run_llvm_engine(&program, &[]);
-        // Without --features llvm, always 1
-        assert_eq!(code, 1);
-    }
-
-    #[test]
-    fn run_llvm_engine_non_numeric_arg_returns_one() {
-        // Even with the platform branch, non-numeric args cause error
-        let program = make_program("f x:n>n;*x 2");
-        let code = run_llvm_engine(&program, &["f".to_string(), "notanumber".to_string()]);
-        assert_eq!(code, 1);
     }
 
     // ── run_cranelift_engine: cranelift path ─────────────────────────────────
@@ -13891,7 +12917,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13930,7 +12955,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13967,7 +12991,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,
@@ -13992,127 +13015,4 @@ mod tests {
         assert_eq!(code, 0);
     }
 
-    // ── handle_http_connection: chunked transfer encoding ────────────────────
-
-    /// Spin up a loopback listener, send a minimal HTTP request, capture the
-    /// raw response, and verify Transfer-Encoding: chunked is present along
-    /// with the expected chunk data.
-    #[test]
-    fn httpd_chunked_response_writes_chunked_encoding() {
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::sync::Arc;
-
-        // Handler: returns a Response with body as a list (chunk mode).
-        // ilo source: handler that returns a record whose body is a list.
-        // We use a zero-arg function reference as the body value.
-        let src = r#"
-body-chunks>L t
-  ["hello" " " "world"]
-
-type rsp{status:n;body:_}
-handler req:_>rsp
-  rsp status:200 body:body-chunks
-"#;
-        let program = Arc::new(make_program(src));
-
-        // Bind a loopback listener on an OS-assigned port.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        // Spawn the handler thread.
-        let prog_clone = Arc::clone(&program);
-        let jh = std::thread::spawn(move || {
-            let (conn, _) = listener.accept().unwrap();
-            handle_http_connection(conn, &prog_clone, "handler").unwrap();
-        });
-
-        // Send a minimal HTTP/1.1 request.
-        let mut client = TcpStream::connect(addr).unwrap();
-        client
-            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
-
-        let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
-
-        jh.join().unwrap();
-
-        // Verify Transfer-Encoding: chunked header is present.
-        assert!(
-            response.contains("Transfer-Encoding: chunked"),
-            "expected chunked header, got:\n{}",
-            response
-        );
-        // Verify the chunked body contains the expected text.
-        assert!(
-            response.contains("hello"),
-            "expected 'hello' in body:\n{}",
-            response
-        );
-        assert!(
-            response.contains("world"),
-            "expected 'world' in body:\n{}",
-            response
-        );
-        // Verify the terminating chunk is present.
-        assert!(
-            response.ends_with("0\r\n\r\n"),
-            "expected terminating chunk:\n{}",
-            response
-        );
-        // Content-Length must NOT be present in chunked responses.
-        assert!(
-            !response.contains("Content-Length"),
-            "Content-Length must be absent in chunked response:\n{}",
-            response
-        );
-    }
-
-    /// Plain body (Text) responses continue to use Content-Length (regression guard).
-    #[test]
-    fn httpd_plain_response_uses_content_length() {
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::sync::Arc;
-
-        let src = r#"
-type rsp{status:n;body:t}
-handler req:_>rsp
-  rsp status:200 body:"hello plain"
-"#;
-        let program = Arc::new(make_program(src));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let prog_clone = Arc::clone(&program);
-        let jh = std::thread::spawn(move || {
-            let (conn, _) = listener.accept().unwrap();
-            handle_http_connection(conn, &prog_clone, "handler").unwrap();
-        });
-        let mut client = TcpStream::connect(addr).unwrap();
-        client
-            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
-        let mut response = String::new();
-        client.read_to_string(&mut response).unwrap();
-        jh.join().unwrap();
-
-        assert!(
-            response.contains("Content-Length: 11"),
-            "expected Content-Length:\n{}",
-            response
-        );
-        assert!(
-            !response.contains("Transfer-Encoding"),
-            "must not have TE:\n{}",
-            response
-        );
-        assert!(
-            response.contains("hello plain"),
-            "expected body:\n{}",
-            response
-        );
-    }
 }

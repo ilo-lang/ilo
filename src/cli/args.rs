@@ -122,9 +122,6 @@ pub enum Cmd {
     /// Run `-- run:` / `-- out:` / `-- err:` assertions in `.ilo` files.
     Test(TestArgs),
 
-    /// Serve HTTP requests with a user-supplied ilo handler function.
-    Httpd(HttpdArgs),
-
     /// Print version.
     Version,
 
@@ -135,8 +132,6 @@ pub enum Cmd {
     Update(UpdateArgs),
     /// Trace program execution, emitting one JSON line per statement.
     Trace(TraceArgs),
-    /// Export grammar state machine for LLM constrained decoding.
-    Constrain(ConstrainArgs),
 
     /// Apply structured fix plans from diagnostics to source files.
     Fix(FixArgs),
@@ -222,14 +217,11 @@ pub struct RunArgs {
     /// Register VM (canonical form, symmetric with --jit). `--run-vm` is
     /// retained as a hidden alias for one release; it emits a one-shot
     /// deprecation hint on stderr. Removal planned for 0.13.0.
-    #[arg(long = "vm", visible_alias = "run-vm", conflicts_with_all = ["jit", "run_llvm"])]
+    #[arg(long = "vm", visible_alias = "run-vm", conflicts_with = "jit")]
     pub run_vm: bool,
     /// Cranelift JIT (opt-in for hot numeric loops; falls back to VM on bailout).
-    #[arg(long = "jit", conflicts_with_all = ["run_vm", "run_llvm"])]
+    #[arg(long = "jit", conflicts_with = "run_vm")]
     pub jit: bool,
-    /// LLVM JIT.
-    #[arg(long = "run-llvm", conflicts_with_all = ["run_vm", "jit"])]
-    pub run_llvm: bool,
 
     /// Benchmark mode.
     #[arg(long)]
@@ -370,7 +362,6 @@ pub enum Engine {
     Tree,
     Vm,
     Cranelift,
-    Llvm,
 }
 
 impl RunArgs {
@@ -382,8 +373,6 @@ impl RunArgs {
             Engine::Vm
         } else if self.jit {
             Engine::Cranelift
-        } else if self.run_llvm {
-            Engine::Llvm
         } else {
             self.engine
         }
@@ -401,21 +390,6 @@ pub struct ServArgs {
     /// HTTP tool provider config (JSON).
     #[arg(long = "tools")]
     pub tools_path: Option<String>,
-}
-
-// ── Httpd ──────────────────────────────────────────────────────────────────────
-
-#[derive(Args, Debug)]
-pub struct HttpdArgs {
-    /// Port to listen on.
-    #[arg(long, short = 'p', default_value = "8080")]
-    pub port: u16,
-
-    /// Source file containing the handler function.
-    pub handler: String,
-
-    /// Name of the handler function (default: `handler`).
-    pub func: Option<String>,
 }
 
 // ── Tools ──────────────────────────────────────────────────────────────────────
@@ -531,31 +505,6 @@ pub struct CompileArgs {
     /// `--emit python` flag. Use `ilo build file.ilo --py [-o out.py]`.
     #[arg(long)]
     pub py: bool,
-
-    /// Compile to WebAssembly via the WASM backend (Phase 5 Stage 5d).
-    ///
-    /// Default target is `wasm32-component`. Pick a different target with
-    /// `--target` (e.g. `--target wasm32-wasip1` for plain WASI preview1).
-    #[arg(long)]
-    pub wasm: bool,
-
-    /// WASM target triple (only meaningful with `--wasm`). Accepts
-    /// `wasm32-wasip1`, `wasm32-wasip2`, `wasm32-component`,
-    /// `wasm32-unknown-unknown`, plus the aliases `wasm32-wasi` and
-    /// `wasm32-web`.
-    #[arg(long)]
-    pub wasm_target: Option<String>,
-
-    /// Transpile to Zero source (`.0`) via the Zero backend
-    /// (Phase 5 Stage 5e). Pinned to `zero 0.1.2`.
-    #[arg(long = "0")]
-    pub zero: bool,
-
-    /// Transpile to Zero source then chain through the pinned `zero`
-    /// compiler to produce a native binary. Requires `zero` on PATH or
-    /// at `~/.zero/bin/zero`.
-    #[arg(long = "0bin")]
-    pub zero_bin: bool,
 }
 
 // ── Check ──────────────────────────────────────────────────────────────────────
@@ -795,42 +744,6 @@ pub struct TraceArgs {
     /// Call arguments passed to the entry function.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub rest: Vec<String>,
-}
-
-// ── Constrain ─────────────────────────────────────────────────────────────────
-
-/// Output mode for `ilo constrain`.
-#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConstrainMode {
-    /// Grammar state machine (default).
-    States,
-    /// Per-state binary masks over the token vocabulary.
-    Masks,
-    /// Parser state + valid next tokens at a cursor position.
-    Completions,
-}
-
-#[derive(Args, Debug)]
-pub struct ConstrainArgs {
-    /// Output mode: `states` (default), `masks`, or `completions`.
-    #[arg(long, value_enum, default_value = "states")]
-    pub mode: ConstrainMode,
-
-    /// Source file for `--mode completions` (tokenise up to cursor).
-    #[arg(long, value_name = "FILE")]
-    pub file: Option<String>,
-
-    /// Cursor line (1-based) for `--mode completions`.
-    #[arg(long, value_name = "LINE")]
-    pub line: Option<usize>,
-
-    /// Cursor column (1-based) for `--mode completions`.
-    #[arg(long, value_name = "COL")]
-    pub col: Option<usize>,
-
-    /// Emit pretty-printed JSON (always pretty for constrain output).
-    #[arg(long, short = 'j')]
-    pub json: bool,
 }
 
 // ── OutputMode resolution ──────────────────────────────────────────────────────
@@ -1326,16 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn engine_flag_run_llvm() {
-        let cli = Cli::try_parse_from(["ilo", "run", "--run-llvm", "code"]).unwrap();
-        if let Some(Cmd::Run(r)) = cli.cmd {
-            assert_eq!(r.effective_engine(), Engine::Llvm);
-        } else {
-            panic!("expected Run subcommand");
-        }
-    }
-
-    #[test]
     fn run_alias_flag_rejected_by_clap() {
         // --run (the old --run-tree alias) is also gone from the public surface.
         let err = Cli::try_parse_from(["ilo", "run", "--run", "code"]).unwrap_err();
@@ -1357,7 +1260,6 @@ mod tests {
             run: false,
             run_vm: false,
             jit: false,
-            run_llvm: false,
             bench: false,
             emit: None,
             explain: false,

@@ -7,12 +7,10 @@ pub mod builtins;
 pub mod caps;
 pub mod cli_parse;
 pub mod codegen;
-pub mod constrain;
 pub mod cross_engine;
 pub mod diagnostic;
 pub mod doc_test;
 pub mod graph;
-pub mod hir;
 pub mod rng;
 // `interpreter` is soft-deprecated as a user-selectable engine but stays as
 // the internal runtime for HOF callbacks that VM/Cranelift bail to, plus

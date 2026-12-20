@@ -1,6 +1,6 @@
 INTRO: ilo is a prefix-notation language for AI agents. Every token is counted: generation + retries + context loading. This spec is the entire language in under 3K tokens.
 
-SYNTAX: Function: f x:n y:t>type;body. Params: name:type. Return: >type. Body: semicolon-separated, last expr returns. No return keyword. Script mode: bare statements auto-wrap in main. Comment: --.
+FUNCTIONS: f x:n y:t>type;body. Params: name:type. Return: >type. Body: semicolon-separated, last expr returns. No return keyword. Script mode: bare statements auto-wrap in main. Comment: --.
 
 TYPES: n=number(f64) t=text(string) b=bool _=any. L n=list R n t=result O n=optional M t n=map. Type after : in params, after > in return.
 
@@ -38,8 +38,10 @@ ENGINE: Register bytecode VM (default), opt-in Cranelift JIT (`--jit`) & AOT (`i
 
 EXAMPLES:
 ```ilo
--- Triangular number
+-- Factorial & triangular number
+fac n:n>n;<=n 1 1;*n fac -n 1
 tri n:n>n;s=*n +n 1;/s 2
+test fac { ok fac 5 120 }
 test tri { ok tri 10 55 }
 ```
 ```ilo

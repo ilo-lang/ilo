@@ -112,8 +112,6 @@ pub mod aot_blob;
 pub mod compile_cranelift;
 #[cfg(feature = "cranelift")]
 pub mod jit_cranelift;
-#[cfg(feature = "llvm")]
-pub mod jit_llvm;
 
 // ── Register-based opcodes (32-bit packed instructions) ─────────────
 //

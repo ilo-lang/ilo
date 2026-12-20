@@ -7,14 +7,26 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=compact-spec.md");
-    let compact = std::fs::read_to_string("compact-spec.md")
-        .expect("compact-spec.md not found");
+    let raw = std::fs::read_to_string("compact-spec.md").expect("compact-spec.md not found");
+
+    // Compact for `ai.txt` / `ilo help ai`: drop blank lines, markdown fences,
+    // and horizontal rules while preserving every syntax/example line.
+    let compact: String = raw
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| {
+            let t = line.trim();
+            !t.is_empty() && !t.starts_with("```") && t != "---"
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
 
     // Hard build-time guardrail: refuse to silently regress `ai.txt` past 12 KB
     // (~3,000 cl100k tokens; exact cl100k_base count is also enforced in tests).
     assert!(
         compact.len() <= 12_000,
-        "compact-spec.md exceeded 12 KB hard cap ({} bytes); keep ai.txt <= 3,000 tokens",
+        "ai.txt exceeded 12 KB hard cap ({} bytes); keep ai.txt <= 3,000 tokens",
         compact.len()
     );
 
