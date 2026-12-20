@@ -173,16 +173,15 @@ fn spawn_thread_error_does_not_kill_parent() {
     }
 }
 
-// ── 4. Caps inherited: thread sees the parent's restricted write cap ─────
+// ── 4. Sandbox enforcement: `--allow-*` activates sandbox and blocks `spawn` ─
 //
-// Parent runs with `--allow-write=<file>`, so only that one path is
-// writable. The spawned worker writes to it and succeeds. A second test
-// confirms the inverse: without the cap, the wra call inside the thread
-// fails (we just check that the file stayed empty / non-existent).
-const CAP_SRC: &str = "appender p:t>_\n\
+// In ilo 2.0, passing any `--allow-*` flag enters fail-closed sandbox mode,
+// where background `spawn` is refused with `ILO-CAP-001` so sandboxed code
+// cannot escape resource/step limits via background threads.
+const CAP_SRC: &str = "appender p:t>_ /fs\n\
                        r=wra p \"capped\";?r{~_:_;^_:_}\n\
                        \n\
-                       go p:t>_\n\
+                       go p:t>_ /fs /io /time\n\
                        spawn appender p;sleep 200";
 
 #[test]
@@ -191,29 +190,23 @@ fn spawn_thread_inherits_caps() {
         let path = temp_path(&format!("cap_{}", engine.trim_start_matches('-')));
         let _ = std::fs::remove_file(&path);
         let allow = format!("--allow-write={}", path.display());
-        // `--allow-*` flags live on the `run` subcommand, so use that form
-        // here rather than the bare positional invocation `run()` helper.
         let out = ilo()
             .args(["run", &allow, CAP_SRC, engine, "go", path.to_str().unwrap()])
             .output()
             .expect("failed to run ilo");
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            out.status.success(),
-            "engine={engine} ilo exited non-zero: stderr={}",
-            String::from_utf8_lossy(&out.stderr)
+            !out.status.success(),
+            "engine={engine} spawn under --allow-write sandbox must fail closed"
         );
-        let mut got = String::new();
-        for _ in 0..40 {
-            if let Ok(s) = std::fs::read_to_string(&path) {
-                if !s.is_empty() {
-                    got = s;
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(got, "capped", "engine={engine}");
-        let _ = std::fs::remove_file(&path);
+        assert!(
+            stderr.contains("ILO-CAP-001"),
+            "engine={engine} expected ILO-CAP-001 denial, got stderr={stderr}"
+        );
+        assert!(
+            !path.exists(),
+            "engine={engine} denied spawn must not create target file"
+        );
     }
 }
 

@@ -131,8 +131,8 @@ fn b64_encode_pads_two_bytes() {
 
 #[test]
 fn b64_dec_roundtrip() {
-    // b64-dec is the inverse of b64. `!` auto-unwraps the R t t.
-    let src = "f>t;b64-dec! (b64 \"hello world\")";
+    // b64-dec is the inverse of b64. `!!` unwraps R t t inside non-Result fn.
+    let src = "f>t;b64-dec!! (b64 \"hello world\")";
     for e in ENGINES {
         assert_eq!(run_ok(e, src, "f"), "hello world", "engine={e}");
     }
@@ -142,7 +142,7 @@ fn b64_dec_roundtrip() {
 fn b64_dec_known_vector() {
     // "Zm9vYmFy" → "foobar". Pins the decode alphabet — if anyone swaps
     // the standard alphabet for url-safe (`-`/`_`) this breaks.
-    let src = "f>t;b64-dec! \"Zm9vYmFy\"";
+    let src = "f>t;b64-dec!! \"Zm9vYmFy\"";
     for e in ENGINES {
         assert_eq!(run_ok(e, src, "f"), "foobar", "engine={e}");
     }

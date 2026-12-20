@@ -33,7 +33,7 @@ fn run(src: &str, entry: &str) -> String {
 
 #[test]
 fn map_get_alias() {
-    let src = "main>n;m=mmap;m=mset m \"k\" 42;map-get m \"k\"";
+    let src = "main>n;m=mmap;m=mset m \"k\" 42;??(map-get m \"k\") 0";
     assert_eq!(run(src, "main"), "42");
 }
 
@@ -41,7 +41,7 @@ fn map_get_alias() {
 
 #[test]
 fn map_set_alias() {
-    let src = "main>n;m=mmap;m=map-set m \"x\" 99;mget m \"x\"";
+    let src = "main>n;m=mmap;m=map-set m \"x\" 99;??(mget m \"x\") 0";
     assert_eq!(run(src, "main"), "99");
 }
 
@@ -99,6 +99,6 @@ fn map_aliases_mixed_with_canonical() {
 
 #[test]
 fn all_long_form_roundtrip() {
-    let src = "main>n;m=mmap;m=map-set m \"v\" 5;map-get m \"v\"";
+    let src = "main>n;m=mmap;m=map-set m \"v\" 5;??(map-get m \"v\") 0";
     assert_eq!(run(src, "main"), "5");
 }

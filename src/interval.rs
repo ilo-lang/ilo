@@ -2620,27 +2620,14 @@ fn collect_assigned_vars(stmts: &[Spanned<Stmt>], out: &mut HashSet<String>) {
 }
 
 fn stmts_contain_break(stmts: &[Spanned<Stmt>]) -> bool {
-    for s in stmts {
-        match &s.node {
-            Stmt::Break(_) => return true,
-            Stmt::Guard {
-                body, else_body, ..
-            } => {
-                if stmts_contain_break(body)
-                    || else_body.as_deref().is_some_and(stmts_contain_break)
-                {
-                    return true;
-                }
-            }
-            Stmt::Match { arms, .. } => {
-                if arms.iter().any(|a| stmts_contain_break(&a.body)) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    stmts.iter().any(|s| match &s.node {
+        Stmt::Break(_) => true,
+        Stmt::Guard {
+            body, else_body, ..
+        } => stmts_contain_break(body) || else_body.as_deref().is_some_and(stmts_contain_break),
+        Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_contain_break(&a.body)),
+        _ => false,
+    })
 }
 
 #[cfg(test)]

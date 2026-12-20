@@ -282,7 +282,7 @@ fn isfile_in_flt_cross_engine() {
     // walk returns relative paths, so we need to re-absolute them before
     // calling isfile. cat with the dir prefix is the canonical pattern.
     let src = "f d:t>L t;\
-        xs=walk! d;\
+        xs=walk!! d;\
         flt (p:t>b;isfile cat [d \"/\" p] \"\") xs";
     for engine in ENGINES_ALL {
         let out = run_ok(engine, src, &["f", root.to_str().unwrap()]);

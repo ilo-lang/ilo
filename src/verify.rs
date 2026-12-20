@@ -6639,7 +6639,12 @@ impl VerifyContext {
                     .map(|a| self.infer_expr(func, scope, a, span))
                     .collect();
 
-                let call_ty = if is_builtin(callee) {
+                let call_ty = if args.is_empty()
+                    && let Some(local_ty) = scope_lookup(scope, callee)
+                    && !matches!(local_ty, Ty::Fn(_, _))
+                {
+                    local_ty.clone()
+                } else if is_builtin(callee) {
                     // Check arity (rnd accepts 0 or 2 args)
                     let expected_arity =
                         builtin_arity(callee).expect("is_builtin guarantees arity exists");

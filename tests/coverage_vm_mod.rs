@@ -1033,7 +1033,7 @@ fn env_missing_errors() {
 #[test]
 fn env_present_works() {
     // PATH is reliably set across CI environments
-    let src = "f>t;env! \"PATH\"";
+    let src = "f>t;env!! \"PATH\"";
     for e in ENGINES_ALL {
         let out = ilo().args([src, e, "f"]).output().expect("ilo");
         assert!(out.status.success(), "{e}");

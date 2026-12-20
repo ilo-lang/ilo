@@ -63,7 +63,7 @@ fn with_tempfile(src: &str) -> tempfile::NamedTempFile {
 
 #[test]
 fn rdin_reads_full_stdin() {
-    let src = "main>t\nrdin!";
+    let src = "main>t\nrdin!!";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     let input = b"hello world\n";
@@ -75,7 +75,7 @@ fn rdin_reads_full_stdin() {
 
 #[test]
 fn rdin_multiline() {
-    let src = "main>t\nrdin!";
+    let src = "main>t\nrdin!!";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     let input = b"line1\nline2\nline3\n";
@@ -92,7 +92,7 @@ fn rdin_multiline() {
 #[test]
 fn rdin_empty_stdin() {
     // empty stdin -> rdin returns "" -> len is 0
-    let src = "main>n;s=rdin!;len s";
+    let src = "main>n;s=rdin!!;len s";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     for eng in engines() {
@@ -108,7 +108,7 @@ fn rdin_empty_stdin() {
 
 #[test]
 fn rdinl_splits_lines() {
-    let src = "main>t;lines=rdinl!;cat lines \",\"";
+    let src = "main>t;lines=rdinl!!;cat lines \",\"";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     let input = b"alpha\nbeta\ngamma\n";
@@ -123,7 +123,7 @@ fn rdinl_splits_lines() {
 
 #[test]
 fn rdinl_empty_stdin_is_empty_list() {
-    let src = "main>n;lines=rdinl!;len lines";
+    let src = "main>n;lines=rdinl!!;len lines";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     for eng in engines() {
@@ -138,7 +138,7 @@ fn rdinl_empty_stdin_is_empty_list() {
 #[test]
 fn rdinl_single_line_no_newline() {
     // stdin without trailing newline: still one line element
-    let src = "main>n;lines=rdinl!;len lines";
+    let src = "main>n;lines=rdinl!!;len lines";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     for eng in engines() {
@@ -153,7 +153,7 @@ fn rdinl_single_line_no_newline() {
 #[test]
 fn rdinl_strips_newlines() {
     // Lines must not contain the newline character
-    let src = "main>t;lines=rdinl!;hd lines";
+    let src = "main>t;lines=rdinl!!;hd lines";
     let f = with_tempfile(src);
     let path = f.path().to_str().unwrap();
     for eng in engines() {

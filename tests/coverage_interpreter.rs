@@ -927,7 +927,7 @@ fn grp_basic() {
 
 #[test]
 fn frq_basic() {
-    let src = "main>n;m=frq [\"a\" \"b\" \"a\"];mget m \"a\"";
+    let src = "main>n;m=frq [\"a\" \"b\" \"a\"];??(mget m \"a\") 0";
     assert_eq!(ok_out(src, "main", &[]), "2");
 }
 

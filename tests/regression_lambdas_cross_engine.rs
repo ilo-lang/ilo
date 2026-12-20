@@ -236,7 +236,7 @@ fn lambda_map_then_grp_no_tls_desync() {
     // the TLS desync didn't only affect srt. Key returns the parity
     // bucket as a string ("even" / "odd") so the grouped map keys
     // are predictable across engines.
-    let src = "main>L n;a=map (x:n>n;*x 2) [1 2 3];g=grp (x:n>t;?>x 5 \"big\" \"small\") [1 6 2 7 3 8];mget g \"big\"";
+    let src = "main>L n;a=map (x:n>n;*x 2) [1 2 3];g=grp (x:n>t;?>x 5 \"big\" \"small\") [1 6 2 7 3 8];??(mget g \"big\") []";
     run_all(src, "main", &[], "[6, 7, 8]");
 }
 

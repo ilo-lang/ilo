@@ -353,7 +353,12 @@ fn jit_match_type_bool() {
 
 #[test]
 fn jit_mapnew_then_set_get() {
-    run_ok("f>n;m=mset mmap \"k\" 42;mget m \"k\"", "f", &[], "42");
+    run_ok(
+        "f>n;m=mset mmap \"k\" 42;??(mget m \"k\") 0",
+        "f",
+        &[],
+        "42",
+    );
 }
 
 #[test]
@@ -393,7 +398,12 @@ fn jit_mdel_basic() {
 
 #[test]
 fn jit_mset_inplace_shape() {
-    run_ok("f>n;m=mmap;m=mset m \"k\" 7;mget m \"k\"", "f", &[], "7");
+    run_ok(
+        "f>n;m=mmap;m=mset m \"k\" 7;??(mget m \"k\") 0",
+        "f",
+        &[],
+        "7",
+    );
 }
 
 // ── JSON ops ─────────────────────────────────────────────────────────────
