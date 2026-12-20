@@ -6098,6 +6098,14 @@ results first: `r={first_op}a b;…r` keeps each step explicit."
     /// (which includes function calls). Prefix operators use this so that
     /// `+*a b c` works without greedy call parsing.
     fn parse_operand(&mut self) -> Result<Expr> {
+        self.check_depth()?;
+        self.depth_inc();
+        let res = self.parse_operand_body();
+        self.depth_dec();
+        res
+    }
+
+    fn parse_operand_body(&mut self) -> Result<Expr> {
         match self.peek() {
             Some(Token::Plus)
             | Some(Token::Star)

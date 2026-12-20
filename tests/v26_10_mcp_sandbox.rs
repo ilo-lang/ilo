@@ -191,7 +191,7 @@ dbl x:n>n
   v=#observe \"doubled\" *x 2
   v
 test dbl { ok dbl 3 6; ok dbl 5 10 }
-main>n
+main>n /io
   prnt \"sandbox-ok\"
   dbl 7
 ";
@@ -284,7 +284,7 @@ fn mcp_sandbox_denies_fs_and_env_by_default_and_allows_when_enabled() {
     let _ = mcp.request("initialize", serde_json::json!({}));
 
     // 1. Denied `rd` under default sandbox (`allow_fs: false`).
-    let rd_code = format!("main>R t t;rd \"{}\"\n", sample_file.display());
+    let rd_code = format!("main>R t t /fs;rd \"{}\"\n", sample_file.display());
     let (rd_denied_err, rd_denied) = mcp.call_sandbox(serde_json::json!({
         "code": rd_code,
     }));
@@ -298,7 +298,7 @@ fn mcp_sandbox_denies_fs_and_env_by_default_and_allows_when_enabled() {
     );
 
     // 2. Denied `env-or` under default sandbox (`allow_env: false`).
-    let env_code = "main>t;env-or \"PATH\" \"fallback\"\n";
+    let env_code = "main>t /io;env-or \"PATH\" \"fallback\"\n";
     let (env_denied_err, env_denied) = mcp.call_sandbox(serde_json::json!({
         "code": env_code,
     }));

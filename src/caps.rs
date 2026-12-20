@@ -265,8 +265,17 @@ impl Caps {
         match net {
             Policy::All => Ok(()),
             Policy::List(allowed) => {
+                let authority = extract_authority(url);
                 let host = extract_host(url);
-                if allowed.iter().any(|h| host_matches(h, host)) {
+                if host.is_empty() {
+                    return Err(format!(
+                        "ILO-CAP-001 blocked by --allow-net/--allow-http policy: empty host in url={url}"
+                    ));
+                }
+                if allowed
+                    .iter()
+                    .any(|h| host_or_authority_matches(h, host, authority))
+                {
                     Ok(())
                 } else {
                     Err(format!(
@@ -381,17 +390,103 @@ impl Caps {
             }
         }
     }
+
+    /// Returns `Ok(())` if background thread spawning (`spawn`) is permitted.
+    ///
+    /// In fail-closed `Caps::Sandbox` mode, spawning detached OS threads is denied
+    /// because background threads escape single-turn step accounting and deterministic
+    /// sandbox teardown.
+    pub fn check_spawn(&self) -> Result<(), String> {
+        match self {
+            Caps::Sandbox { .. } => Err(
+                "ILO-CAP-001 blocked by --sandbox policy: background `spawn` is not permitted in sandbox mode"
+                    .to_string(),
+            ),
+            Caps::Permissive | Caps::Restricted { .. } => Ok(()),
+        }
+    }
+}
+
+/// Send an HTTP request via `minreq` with capability-checked redirect following.
+///
+/// When `caps.is_restricted()` is true, implicit redirects inside `minreq` are
+/// disabled (`max_redirects = 0`) and every `301`/`302`/`303`/`307`/`308` hop is
+/// explicitly checked against `caps.check_net(&next_url)` before following.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+pub fn send_http_checked<F>(
+    caps: &Caps,
+    initial_url: &str,
+    mut build_req: F,
+) -> Result<minreq::Response, String>
+where
+    F: FnMut(&str, bool) -> minreq::Request,
+{
+    caps.check_net(initial_url)?;
+    if !caps.is_restricted() {
+        return build_req(initial_url, false)
+            .send()
+            .map_err(|e| e.to_string());
+    }
+
+    const MAX_HOPS: usize = 10;
+    let mut current_url = initial_url.to_string();
+    let mut force_get = false;
+    for _ in 0..=MAX_HOPS {
+        caps.check_net(&current_url)?;
+        let resp = build_req(&current_url, force_get)
+            .with_max_redirects(0)
+            .send()
+            .map_err(|e| e.to_string())?;
+        if matches!(resp.status_code, 301 | 302 | 303 | 307 | 308) {
+            let Some(loc) = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, v)| v.trim().to_string())
+            else {
+                return Ok(resp);
+            };
+            let next_url = resolve_redirect_url(&current_url, &loc)?;
+            caps.check_net(&next_url)?;
+            if resp.status_code == 303 {
+                force_get = true;
+            }
+            current_url = next_url;
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("ILO-CAP-001 blocked: too many HTTP redirects (>10)".to_string())
+}
+
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn resolve_redirect_url(base_url: &str, location: &str) -> Result<String, String> {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return Ok(location.to_string());
+    }
+    let (scheme, rest) = if let Some(r) = base_url.strip_prefix("https://") {
+        ("https://", r)
+    } else if let Some(r) = base_url.strip_prefix("http://") {
+        ("http://", r)
+    } else {
+        return Err(format!("invalid redirect base URL: {base_url}"));
+    };
+    if let Some(proto_rel) = location.strip_prefix("//") {
+        return Ok(format!("{scheme}{proto_rel}"));
+    }
+    let origin = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if location.starts_with('/') {
+        Ok(format!("{scheme}{origin}{location}"))
+    } else {
+        Ok(format!("{scheme}{origin}/{location}"))
+    }
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-/// Extract the host portion from a URL string.
-///
-/// Strips the scheme (`https://`, `http://`), then takes everything up to the
-/// first `/`, `?`, or `#`.  Falls back to the full string when no scheme is
-/// present, which covers raw hostnames like `"example.com"`.
-fn extract_host(url: &str) -> &str {
-    // Strip scheme.
+/// Extract the authority (`host[:port]`) from a URL string, stripping scheme,
+/// `userinfo@`, and path/query/fragment.
+fn extract_authority(url: &str) -> &str {
     let rest = if let Some(s) = url.strip_prefix("https://") {
         s
     } else if let Some(s) = url.strip_prefix("http://") {
@@ -399,46 +494,154 @@ fn extract_host(url: &str) -> &str {
     } else {
         url
     };
-    // Trim path/query/fragment.
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    let raw_auth = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    // Strip any `user:pass@` prefix (take the last `@` to defeat `a@b@evil.com`).
+    raw_auth.rsplit('@').next().unwrap_or(raw_auth)
 }
 
-/// True if `pattern` matches `host`.
+/// Extract the host portion from a URL string.
+///
+/// Strips the scheme (`https://`, `http://`), `userinfo@`, `:port`, and
+/// path/query/fragment. Handles bracketed IPv6 literals like `[::1]:8080`.
+fn extract_host(url: &str) -> &str {
+    let auth = extract_authority(url);
+    if let Some(after_open) = auth.strip_prefix('[') {
+        // Bracketed IPv6: `[::1]` or `[::1]:8080`
+        if let Some(end) = after_open.find(']') {
+            return &after_open[..end];
+        }
+        return after_open;
+    }
+    // Strip trailing `:port` if there is a single colon.
+    if let Some((h, port)) = auth.rsplit_once(':')
+        && !h.contains(':')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return h;
+    }
+    auth
+}
+
+/// True if `pattern` matches `host` or `authority` (case-insensitive).
+///
+/// If `pattern` pins a `:port` (e.g. `127.0.0.1:8080`), matches against `authority`.
+/// Otherwise matches against `host`, supporting leading `*.` wildcards.
+fn host_or_authority_matches(pattern: &str, host: &str, authority: &str) -> bool {
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return false;
+    }
+    // Check if pattern pins a port (`host:port` or `[::1]:port`).
+    let pat_has_port = if let Some(after_open) = pat.strip_prefix('[') {
+        after_open
+            .find("]:")
+            .is_some_and(|i| !after_open[i + 2..].is_empty())
+    } else {
+        pat.rsplit_once(':').is_some_and(|(h, p)| {
+            !h.contains(':') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    if pat_has_port {
+        return pat.eq_ignore_ascii_case(authority);
+    }
+    host_matches(pat, host)
+}
+
+/// True if `pattern` matches `host` (case-insensitive).
 ///
 /// Supports a leading `*.` wildcard (e.g. `*.example.com` matches
-/// `api.example.com` and `example.com`).  Exact match is always tried first.
+/// `api.example.com` and `example.com`). Exact match is always tried first.
 fn host_matches(pattern: &str, host: &str) -> bool {
-    if pattern == host {
+    if pattern.eq_ignore_ascii_case(host) {
         return true;
     }
-    // Wildcard: `*.example.com` matches `sub.example.com` and `example.com`.
     if let Some(suffix) = pattern.strip_prefix("*.") {
-        return host == suffix || host.ends_with(&format!(".{suffix}"));
+        let h = host.to_ascii_lowercase();
+        let s = suffix.to_ascii_lowercase();
+        return h == s || h.ends_with(&format!(".{s}"));
     }
     false
 }
 
-/// True if `prefix` is a path prefix of `path`.
-///
-/// Empty prefix blocks everything (empty string is never a prefix of a
-/// non-empty path via this check).  An exact match is always permitted.
-/// Trailing-slash normalisation: `/tmp` is a prefix of `/tmp/foo` but not
-/// `/tmpfoo`.
-fn path_matches(prefix: &str, path: &str) -> bool {
-    if prefix.is_empty() {
-        return false;
+/// Normalize a path lexically (resolving `.` and `..` against CWD if relative)
+/// and canonicalize its deepest existing ancestor so symlinks cannot escape an
+/// allowed directory root.
+fn normalize_path_for_caps(raw: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path};
+
+    if raw.is_empty() {
+        return None;
     }
-    if path == prefix {
-        return true;
-    }
-    // prefix=/tmp  path=/tmp/foo → true
-    // prefix=/tmp  path=/tmpfoo  → false
-    let with_sep = if prefix.ends_with('/') {
-        prefix.to_owned()
+    let p = Path::new(raw);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
     } else {
-        format!("{prefix}/")
+        std::env::current_dir().ok()?.join(p)
     };
-    path.starts_with(&with_sep)
+
+    // Pass 1: lexical normalization to collapse `..` and `.` before probing disk.
+    let lexical = lexically_normalize(&abs);
+
+    // Pass 2: walk up to the deepest existing ancestor and canonicalize symlinks.
+    let mut probe = lexical.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let resolved = loop {
+        if let Ok(canon) = std::fs::canonicalize(probe) {
+            let mut full = canon;
+            for seg in tail.into_iter().rev() {
+                full.push(seg);
+            }
+            break lexically_normalize(&full);
+        }
+        match (probe.parent(), probe.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                probe = parent;
+            }
+            _ => break lexical,
+        }
+    };
+    // Reject any residual `..` component.
+    if resolved
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    Some(resolved)
+}
+
+fn lexically_normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
+/// True if `prefix` is a canonical directory/file prefix of `path`.
+///
+/// Empty prefix blocks everything. Resolves relative paths, collapses `..`, and
+/// canonicalizes symlinks on the deepest existing ancestor so neither
+/// `/tmp/../etc/passwd` nor a symlink inside `/tmp` pointing outside can escape.
+fn path_matches(prefix: &str, path: &str) -> bool {
+    let Some(norm_prefix) = normalize_path_for_caps(prefix) else {
+        return false;
+    };
+    let Some(norm_path) = normalize_path_for_caps(path) else {
+        return false;
+    };
+    norm_path == norm_prefix || norm_path.starts_with(&norm_prefix)
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────

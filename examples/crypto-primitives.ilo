@@ -21,7 +21,7 @@ sha-abc>t;sha256 "abc"
 hmac-rfc2>t;hmac-sha256 "Jefe" "what do ya want for nothing?"
 
 -- Standard base64 round-trip. RFC 4648 §4: "foobar" -> "Zm9vYmFy".
-b64-roundtrip>t;b64-dec! (b64 "foobar")
+b64-roundtrip>t;b64-dec!! (b64 "foobar")
 
 -- Standard base64 encode of "Ma" -> "TWE=" (one `=` padding char).
 -- Distinct from b64u which strips padding.

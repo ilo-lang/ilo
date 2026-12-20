@@ -72,12 +72,18 @@ pub struct Receipt {
     pub source_path: String,
     pub source_sha256: String,
     pub artefact_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imports_digest: Option<String>,
     pub tests_passed: usize,
     pub tests_digest: String,
     pub policy_digest: String,
     pub strict_mode: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engines_verified: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observations_sha256: Option<String>,
     pub timestamp_utc: String,
     pub hmac_sha256: String,
 }
@@ -200,11 +206,110 @@ pub fn compute_tests_digest(program: &ast::Program, transcript: &[Value]) -> Str
     sha256_hex(&canonical_json_bytes(&payload))
 }
 
+/// Compute a deterministic SHA-256 digest over all transitively `use`-imported
+/// `.@`/`.ilo` files referenced from `source_path`. Returns `Ok(None)` when the
+/// source has no file imports (preserving exact compatibility with single-file
+/// receipts). Fails closed if an imported file is missing or unreadable.
+pub fn compute_transitive_imports_digest(source_path: &Path) -> Result<Option<String>, ReceiptError> {
+    let mut visited = std::collections::BTreeSet::<PathBuf>::new();
+    let mut entries = Vec::<(String, String)>::new();
+    let root_canon = resolve_path_best_effort(source_path);
+    let root_dir = root_canon
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    visited.insert(root_canon.clone());
+
+    fn walk(
+        file_path: &Path,
+        root_dir: &Path,
+        visited: &mut std::collections::BTreeSet<PathBuf>,
+        entries: &mut Vec<(String, String)>,
+    ) -> Result<(), ReceiptError> {
+        let bytes = fs::read(file_path).map_err(|e| {
+            ReceiptError::verify_failed(format!(
+                "cannot read source/import '{}' while hashing transitive imports: {e}",
+                file_path.display()
+            ))
+        })?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| {
+            ReceiptError::verify_failed(format!(
+                "imported file '{}' is not valid UTF-8: {e}",
+                file_path.display()
+            ))
+        })?;
+        let tokens = lexer::lex(text).map_err(|e| {
+            ReceiptError::verify_failed(format!(
+                "failed to lex '{}' while hashing transitive imports: {e}",
+                file_path.display()
+            ))
+        })?;
+        let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
+            .into_iter()
+            .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+            .collect();
+        let (program, _) = parser::parse(token_spans);
+        let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
+        for decl in &program.declarations {
+            if let ast::Decl::Use { path: import_rel, .. } = decl {
+                let candidate = {
+                    let p = base_dir.join(import_rel);
+                    if p.is_file() {
+                        p
+                    } else if p.extension().is_none() {
+                        let with_at = p.with_extension("@");
+                        if with_at.is_file() {
+                            with_at
+                        } else {
+                            p.with_extension("ilo")
+                        }
+                    } else {
+                        p
+                    }
+                };
+                let canon = resolve_path_best_effort(&candidate);
+                if visited.insert(canon.clone()) {
+                    let imp_bytes = fs::read(&canon).map_err(|e| {
+                        ReceiptError::verify_failed(format!(
+                            "cannot read transitively imported module '{}': {e}",
+                            canon.display()
+                        ))
+                    })?;
+                    let label = canon
+                        .strip_prefix(root_dir)
+                        .unwrap_or(&canon)
+                        .to_string_lossy()
+                        .into_owned();
+                    entries.push((label, sha256_hex(&imp_bytes)));
+                    walk(&canon, root_dir, visited, entries)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    if source_path.is_file() {
+        walk(&root_canon, &root_dir, &mut visited, &mut entries)?;
+    }
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    entries.sort();
+    let payload = serde_json::json!(
+        entries
+            .into_iter()
+            .map(|(p, h)| serde_json::json!({ "path": p, "sha256": h }))
+            .collect::<Vec<_>>()
+    );
+    Ok(Some(sha256_hex(&canonical_json_bytes(&payload))))
+}
+
 /// Canonical payload JSON value excluding `hmac_sha256`.
 ///
-/// `engines_verified` is included whenever non-empty, which binds it into the
-/// HMAC-SHA256 signature for all new receipts while preserving backward
-/// compatibility with legacy v26.9 receipts that predated the field.
+/// Optional fields (`engines_verified`, `imports_digest`, `stdout_sha256`,
+/// `observations_sha256`) are included whenever present/non-empty so every
+/// recorded claim is bound into the HMAC-SHA256 signature while preserving
+/// backward compatibility with legacy v26.9/v26.10 receipts.
 fn payload_value(receipt: &Receipt) -> Value {
     let mut map = serde_json::Map::new();
     map.insert(
@@ -221,6 +326,12 @@ fn payload_value(receipt: &Receipt) -> Value {
         "ilo_version".into(),
         Value::from(receipt.ilo_version.clone()),
     );
+    if let Some(ref imp) = receipt.imports_digest {
+        map.insert("imports_digest".into(), Value::from(imp.clone()));
+    }
+    if let Some(ref obs) = receipt.observations_sha256 {
+        map.insert("observations_sha256".into(), Value::from(obs.clone()));
+    }
     map.insert(
         "policy_digest".into(),
         Value::from(receipt.policy_digest.clone()),
@@ -234,6 +345,9 @@ fn payload_value(receipt: &Receipt) -> Value {
         "source_sha256".into(),
         Value::from(receipt.source_sha256.clone()),
     );
+    if let Some(ref out) = receipt.stdout_sha256 {
+        map.insert("stdout_sha256".into(), Value::from(out.clone()));
+    }
     map.insert("strict_mode".into(), Value::from(receipt.strict_mode));
     map.insert(
         "tests_digest".into(),
@@ -533,6 +647,7 @@ pub fn sign_receipt_in_memory(
     let source_str = std::str::from_utf8(input.source_bytes)
         .map_err(|e| ReceiptError::verify_failed(format!("source file is not valid UTF-8: {e}")))?;
     let artefact_sha256 = compute_artefact_sha256_from_source(source_str)?;
+    let imports_digest = compute_transitive_imports_digest(input.source_path)?;
     let tests_digest = compute_tests_digest(input.program, input.test_transcript);
     let policy_digest = compute_policy_digest(input.caps, input.max_steps, input.strict_mode);
     let timestamp_utc = chrono::Utc::now().to_rfc3339();
@@ -543,11 +658,14 @@ pub fn sign_receipt_in_memory(
         source_path: input.source_path.to_string_lossy().into_owned(),
         source_sha256,
         artefact_sha256,
+        imports_digest,
         tests_passed: input.tests_passed,
         tests_digest,
         policy_digest,
         strict_mode: input.strict_mode,
         engines_verified: input.engines_verified.to_vec(),
+        stdout_sha256: None,
+        observations_sha256: None,
         timestamp_utc,
         hmac_sha256: String::new(),
     };
@@ -555,6 +673,30 @@ pub fn sign_receipt_in_memory(
     let payload = payload_value(&receipt);
     receipt.hmac_sha256 = compute_hmac(&key_bytes, &payload)?;
     Ok(receipt)
+}
+
+/// Bind Phase-2 runtime execution outputs (`stdout` + `#observe` JSON records)
+/// into an already-minted receipt and re-sign it with the external HMAC key.
+pub fn bind_runtime_outputs_and_resign(
+    receipt: &mut Receipt,
+    stdout: &str,
+    observations: &[Value],
+    explicit_key: Option<&Path>,
+    extra_forbidden_root: Option<&Path>,
+) -> Result<(), ReceiptError> {
+    let (key_path, _is_default) = resolve_key_path(explicit_key)?;
+    enforce_external_key_boundary_with_extra_root(
+        &key_path,
+        Some(Path::new(&receipt.source_path)),
+        extra_forbidden_root,
+    )?;
+    let key_bytes = load_key_bytes(explicit_key, Some(Path::new(&receipt.source_path)), false)?;
+    receipt.stdout_sha256 = Some(sha256_hex(stdout.as_bytes()));
+    let obs_val = Value::Array(observations.to_vec());
+    receipt.observations_sha256 = Some(sha256_hex(&canonical_json_bytes(&obs_val)));
+    let payload = payload_value(receipt);
+    receipt.hmac_sha256 = compute_hmac(&key_bytes, &payload)?;
+    Ok(())
 }
 
 /// Sign and write a verification receipt for a passing `ilo check` run.
@@ -671,6 +813,17 @@ pub fn verify_receipt_file(
         return Err(ReceiptError::verify_failed(format!(
             "artefact_sha256 mismatch (expected {}, got {})",
             receipt.artefact_sha256, actual_artefact_sha
+        )));
+    }
+
+    // Re-hash transitive `use`-imported modules and fail closed on any change.
+    let actual_imports = compute_transitive_imports_digest(&source_path)?;
+    if actual_imports != receipt.imports_digest {
+        return Err(ReceiptError::verify_failed(format!(
+            "imports_digest mismatch for '{}' (expected {:?}, got {:?})",
+            source_path.display(),
+            receipt.imports_digest,
+            actual_imports
         )));
     }
 

@@ -552,9 +552,19 @@ pub struct RuntimeError {
 
 impl RuntimeError {
     fn new(code: &'static str, msg: impl Into<String>) -> Self {
+        const MAX_ERR_BYTES: usize = 256;
+        let mut message = msg.into();
+        if message.len() > MAX_ERR_BYTES {
+            let mut cut = MAX_ERR_BYTES - 3;
+            while cut > 0 && !message.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            message.truncate(cut);
+            message.push_str("...");
+        }
         RuntimeError {
             code,
-            message: msg.into(),
+            message,
             span: None,
             call_stack: Vec::new(),
             propagate_value: None,
@@ -4201,18 +4211,24 @@ fn post_run(env: &mut Env, args: Vec<Value>) -> Result<Value> {
     };
     #[cfg(feature = "http")]
     {
-        let mut req = minreq::post(url.as_str()).with_body(body.as_str());
-        for (k, v) in &headers {
-            req = req.with_header(k.as_str(), v.as_str());
-        }
-        match req.send() {
+        match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, force_get| {
+            let mut req = if force_get {
+                minreq::get(u)
+            } else {
+                minreq::post(u).with_body(body.as_str())
+            };
+            for (k, v) in &headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        }) {
             Ok(resp) => match resp.as_str() {
                 Ok(b) => Ok(Value::Ok(Box::new(Value::Text(Arc::new(b.to_string()))))),
                 Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(format!(
                     "response is not valid UTF-8: {e}"
                 )))))),
             },
-            Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+            Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
         }
     }
     #[cfg(not(feature = "http"))]
@@ -4264,23 +4280,29 @@ fn put_pat_run(env: &mut Env, builtin: Option<Builtin>, args: Vec<Value>) -> Res
     };
     #[cfg(feature = "http")]
     {
-        let mut req = match builtin {
-            Some(Builtin::Put) => minreq::put(url.as_str()),
-            Some(Builtin::Pat) => minreq::patch(url.as_str()),
-            _ => unreachable!(),
-        }
-        .with_body(body.as_str());
-        for (k, v) in &headers {
-            req = req.with_header(k.as_str(), v.as_str());
-        }
-        match req.send() {
+        match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, force_get| {
+            let mut req = if force_get {
+                minreq::get(u)
+            } else {
+                match builtin {
+                    Some(Builtin::Put) => minreq::put(u),
+                    Some(Builtin::Pat) => minreq::patch(u),
+                    _ => unreachable!(),
+                }
+                .with_body(body.as_str())
+            };
+            for (k, v) in &headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        }) {
             Ok(resp) => match resp.as_str() {
                 Ok(b) => Ok(Value::Ok(Box::new(Value::Text(Arc::new(b.to_string()))))),
                 Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(format!(
                     "response is not valid UTF-8: {e}"
                 )))))),
             },
-            Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+            Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
         }
     }
     #[cfg(not(feature = "http"))]
@@ -4332,23 +4354,29 @@ fn del_hed_opt_run(env: &mut Env, builtin: Option<Builtin>, args: Vec<Value>) ->
     };
     #[cfg(feature = "http")]
     {
-        let mut req = match builtin {
-            Some(Builtin::Del) => minreq::delete(url.as_str()),
-            Some(Builtin::Hed) => minreq::head(url.as_str()),
-            Some(Builtin::Opt) => minreq::options(url.as_str()),
-            _ => unreachable!(),
-        };
-        for (k, v) in &headers {
-            req = req.with_header(k.as_str(), v.as_str());
-        }
-        match req.send() {
+        match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, force_get| {
+            let mut req = if force_get {
+                minreq::get(u)
+            } else {
+                match builtin {
+                    Some(Builtin::Del) => minreq::delete(u),
+                    Some(Builtin::Hed) => minreq::head(u),
+                    Some(Builtin::Opt) => minreq::options(u),
+                    _ => unreachable!(),
+                }
+            };
+            for (k, v) in &headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        }) {
             Ok(resp) => match resp.as_str() {
                 Ok(body) => Ok(Value::Ok(Box::new(Value::Text(Arc::new(body.to_string()))))),
                 Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(format!(
                     "response is not valid UTF-8: {e}"
                 )))))),
             },
-            Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+            Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
         }
     }
     #[cfg(not(feature = "http"))]
@@ -5593,21 +5621,32 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
         return Ok(args[1].clone());
     }
     if builtin == Some(Builtin::Spawn) && !args.is_empty() {
-        // spawn fn args... > _
-        //
-        // Fire-and-forget OS thread (ILO-477). First arg is the callable
-        // (FnRef / Text / Closure); remaining args are forwarded to it.
-        // The parent returns Nil immediately. Errors and panics inside the
-        // thread are logged to stderr; they do not propagate.
-        //
-        // Caps are inherited via Arc::clone(&env.caps) — no new cap flag.
-        // Mirrors the threading model used by `ilo httpd` (per-connection
-        // std::thread::spawn) and `par-map` (worker-thread Env build).
+        if let Err(msg) = env.caps.check_spawn() {
+            return Err(RuntimeError::new("ILO-CAP-001", msg));
+        }
+        static ACTIVE_SPAWN_THREADS: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        const MAX_SPAWN_THREADS: usize = 64;
+        let prev = ACTIVE_SPAWN_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if prev >= MAX_SPAWN_THREADS {
+            ACTIVE_SPAWN_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(RuntimeError::new(
+                "ILO-R018",
+                format!("spawn: active thread limit ({MAX_SPAWN_THREADS}) exceeded"),
+            ));
+        }
+        struct SpawnThreadGuard;
+        impl Drop for SpawnThreadGuard {
+            fn drop(&mut self) {
+                ACTIVE_SPAWN_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
         let fn_name = match &args[0] {
             Value::FnRef(n) => n.clone(),
             Value::Text(n) => (**n).clone(),
             Value::Closure { fn_name, .. } => fn_name.clone(),
             other => {
+                ACTIVE_SPAWN_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 return Err(RuntimeError::new(
                     "ILO-R009",
                     format!(
@@ -5617,24 +5656,18 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 ));
             }
         };
-        // Closure captures get appended after the forwarded args, the same
-        // way HOFs like `map`/`fld` thread captures through. Plain FnRef/Text
-        // have no captures.
         let captures: Vec<Value> = match &args[0] {
             Value::Closure { captures, .. } => captures.clone(),
             _ => Vec::new(),
         };
-        // The remaining args are the forwarded positional args.
         let forwarded: Vec<Value> = args.iter().skip(1).cloned().collect();
         let fns_snapshot = env.functions.clone();
         let sum_variants_snapshot = env.sum_variants.clone();
         let caps_snapshot = Arc::clone(&env.caps);
         let fn_name_for_thread = fn_name.clone();
-        // Spawn the OS thread. We deliberately do not retain the JoinHandle:
-        // spawn is fire-and-forget for v1. The thread inherits the parent's
-        // caps via Arc::clone; user-fn callbacks invoke the same
-        // capability-checked builtins they would on the main thread.
         std::thread::spawn(move || {
+            let _thread_guard = SpawnThreadGuard;
+            let _caps_guard = crate::caps::enter_active_caps(Arc::clone(&caps_snapshot));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut worker_env = Env::with_caps(caps_snapshot);
                 worker_env.functions = fns_snapshot;
@@ -7113,13 +7146,17 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 ));
             }
         };
+        if let Err(msg) = env.caps.check_net(url.as_str()) {
+            return Ok(Value::Err(Box::new(Value::Text(Arc::new(msg)))));
+        }
         // minreq takes whole seconds; round up from milliseconds
         let timeout_secs = ((timeout_ms / 1000.0).ceil() as u64).max(1);
         return {
             #[cfg(feature = "http")]
             {
-                let req = minreq::get(url.as_str()).with_timeout(timeout_secs);
-                match req.send() {
+                match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, _force_get| {
+                    minreq::get(u).with_timeout(timeout_secs)
+                }) {
                     Ok(resp) => match resp.as_str() {
                         Ok(body) => {
                             Ok(Value::Ok(Box::new(Value::Text(Arc::new(body.to_string())))))
@@ -7128,7 +7165,7 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                             "response is not valid UTF-8: {e}"
                         )))))),
                     },
-                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
                 }
             }
             #[cfg(not(feature = "http"))]
@@ -7162,21 +7199,29 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 ));
             }
         };
+        if let Err(msg) = env.caps.check_net(url.as_str()) {
+            return Ok(Value::Err(Box::new(Value::Text(Arc::new(msg)))));
+        }
         let timeout_secs = ((timeout_ms / 1000.0).ceil() as u64).max(1);
         return {
             #[cfg(feature = "http")]
             {
-                let req = minreq::post(url.as_str())
-                    .with_body(body.as_str())
-                    .with_timeout(timeout_secs);
-                match req.send() {
+                match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, force_get| {
+                    if force_get {
+                        minreq::get(u).with_timeout(timeout_secs)
+                    } else {
+                        minreq::post(u)
+                            .with_body(body.as_str())
+                            .with_timeout(timeout_secs)
+                    }
+                }) {
                     Ok(resp) => match resp.as_str() {
                         Ok(b) => Ok(Value::Ok(Box::new(Value::Text(Arc::new(b.to_string()))))),
                         Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(format!(
                             "response is not valid UTF-8: {e}"
                         )))))),
                     },
-                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
                 }
             }
             #[cfg(not(feature = "http"))]
@@ -7229,13 +7274,15 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
         return {
             #[cfg(feature = "http")]
             {
-                let mut req = minreq::get(url.as_str());
-                for (k, v) in &headers {
-                    req = req.with_header(k.as_str(), v.as_str());
-                }
-                match req.send() {
+                match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, _force_get| {
+                    let mut req = minreq::get(u);
+                    for (k, v) in &headers {
+                        req = req.with_header(k.as_str(), v.as_str());
+                    }
+                    req
+                }) {
                     Ok(resp) => Ok(http_response_to_ok_map(&resp)),
-                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
                 }
             }
             #[cfg(not(feature = "http"))]
@@ -7287,13 +7334,19 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
         return {
             #[cfg(feature = "http")]
             {
-                let mut req = minreq::post(url.as_str()).with_body(body.as_str());
-                for (k, v) in &headers {
-                    req = req.with_header(k.as_str(), v.as_str());
-                }
-                match req.send() {
+                match crate::caps::send_http_checked(&env.caps, url.as_str(), |u, force_get| {
+                    let mut req = if force_get {
+                        minreq::get(u)
+                    } else {
+                        minreq::post(u).with_body(body.as_str())
+                    };
+                    for (k, v) in &headers {
+                        req = req.with_header(k.as_str(), v.as_str());
+                    }
+                    req
+                }) {
                     Ok(resp) => Ok(http_response_to_ok_map(&resp)),
-                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
+                    Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e))))),
                 }
             }
             #[cfg(not(feature = "http"))]
@@ -7802,6 +7855,9 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                 ));
             }
         };
+        if let Err(msg) = env.caps.check_read(dir.as_str()) {
+            return Ok(Value::Err(Box::new(Value::Text(Arc::new(msg)))));
+        }
         return match std::fs::read_dir(dir.as_str()) {
             Err(e) => Ok(Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))),
             Ok(rd) => {
@@ -8555,26 +8611,31 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
     }
     if builtin == Some(Builtin::Rdjl) && args.len() == 1 {
         return match &args[0] {
-            Value::Text(path) => match std::fs::read_to_string(path.as_str()) {
-                Ok(content) => {
-                    let mut items: Vec<Value> = Vec::new();
-                    for line in content.split('\n') {
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let parsed = match serde_json::from_str::<serde_json::Value>(line) {
-                            Ok(v) => Value::Ok(Box::new(serde_json_to_value(v))),
-                            Err(e) => Value::Err(Box::new(Value::Text(Arc::new(e.to_string())))),
-                        };
-                        items.push(parsed);
-                    }
-                    Ok(Value::List(Arc::new(items)))
+            Value::Text(path) => {
+                if let Err(msg) = env.caps.check_read(path.as_str()) {
+                    return Err(RuntimeError::new("ILO-CAP-001", msg));
                 }
-                Err(e) => Err(RuntimeError::new(
-                    "ILO-R009",
-                    format!("rdjl failed to read '{}': {}", path, e),
-                )),
-            },
+                match std::fs::read_to_string(path.as_str()) {
+                    Ok(content) => {
+                        let mut items: Vec<Value> = Vec::new();
+                        for line in content.split('\n') {
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let parsed = match serde_json::from_str::<serde_json::Value>(line) {
+                                Ok(v) => Value::Ok(Box::new(serde_json_to_value(v))),
+                                Err(e) => Value::Err(Box::new(Value::Text(Arc::new(e.to_string())))),
+                            };
+                            items.push(parsed);
+                        }
+                        Ok(Value::List(Arc::new(items)))
+                    }
+                    Err(e) => Err(RuntimeError::new(
+                        "ILO-R009",
+                        format!("rdjl failed to read '{}': {}", path, e),
+                    )),
+                }
+            }
             other => Err(RuntimeError::new(
                 "ILO-R009",
                 format!("rdjl requires text path, got {:?}", other),
@@ -12655,6 +12716,7 @@ pub(crate) fn get_many_fetch(urls: &[String]) -> Vec<Value> {
     if urls.is_empty() {
         return Vec::new();
     }
+    let caps = crate::caps::active_caps();
     let mut results: Vec<Value> = (0..urls.len()).map(|_| Value::Nil).collect();
     #[cfg(feature = "http")]
     {
@@ -12668,16 +12730,21 @@ pub(crate) fn get_many_fetch(urls: &[String]) -> Vec<Value> {
                 let mut handles = Vec::with_capacity(chunk.len());
                 for url in chunk.iter() {
                     let u = url.clone();
-                    handles.push(s.spawn(move || match minreq::get(u.as_str()).send() {
-                        Ok(resp) => match resp.as_str() {
-                            Ok(body) => {
-                                Value::Ok(Box::new(Value::Text(Arc::new(body.to_string()))))
-                            }
-                            Err(e) => Value::Err(Box::new(Value::Text(Arc::new(format!(
-                                "response is not valid UTF-8: {e}"
-                            ))))),
-                        },
-                        Err(e) => Value::Err(Box::new(Value::Text(Arc::new(e.to_string())))),
+                    let caps_ref = Arc::clone(&caps);
+                    handles.push(s.spawn(move || {
+                        match crate::caps::send_http_checked(&caps_ref, u.as_str(), |target, _| {
+                            minreq::get(target)
+                        }) {
+                            Ok(resp) => match resp.as_str() {
+                                Ok(body) => {
+                                    Value::Ok(Box::new(Value::Text(Arc::new(body.to_string()))))
+                                }
+                                Err(e) => Value::Err(Box::new(Value::Text(Arc::new(format!(
+                                    "response is not valid UTF-8: {e}"
+                                ))))),
+                            },
+                            Err(e) => Value::Err(Box::new(Value::Text(Arc::new(e)))),
+                        }
                     }));
                 }
                 for (i, h) in handles.into_iter().enumerate() {

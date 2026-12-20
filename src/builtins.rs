@@ -1108,6 +1108,7 @@ impl Builtin {
             | Builtin::Post
             | Builtin::GetMany
             | Builtin::GetTo
+            | Builtin::PstTo
             | Builtin::Getx
             | Builtin::GetStream
             | Builtin::GetStreamH
@@ -1136,22 +1137,27 @@ impl Builtin {
             | Builtin::Mtime
             | Builtin::Isfile
             | Builtin::Isdir => Some(Effect::Fs),
-            // Console / env I/O
+            // Console / env / concurrency I/O
             Builtin::Prnt
             | Builtin::Env
             | Builtin::EnvOr
             | Builtin::EnvAll
             | Builtin::Rdin
             | Builtin::Rdinl
-            | Builtin::ForLine => Some(Effect::Io),
+            | Builtin::ForLine
+            | Builtin::Spawn => Some(Effect::Io),
             // Time builtins
             Builtin::Now | Builtin::NowMs | Builtin::Sleep => Some(Effect::Time),
             // Random builtins
-            Builtin::Rnd | Builtin::Rndn => Some(Effect::Rand),
-            // Process / external execution
-            Builtin::Run | Builtin::Run2 | Builtin::RunFullEnv | Builtin::Run2FullEnv => {
-                Some(Effect::Net)
+            Builtin::Rnd | Builtin::Rndn | Builtin::RandBytes | Builtin::Seed => {
+                Some(Effect::Rand)
             }
+            // Process / external execution
+            Builtin::Run
+            | Builtin::Run2
+            | Builtin::RunBg
+            | Builtin::RunFullEnv
+            | Builtin::Run2FullEnv => Some(Effect::Net),
             // Everything else is pure
             _ => None,
         }

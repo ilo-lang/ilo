@@ -18,7 +18,7 @@ hello>n;tokcount "hello world"
 single>n;tokcount "x"
 
 -- Type error: non-text input raises ILO-R009.
-bad-type>R n t;r=rd "nonexistent-file-xyz.txt";?r{~_:tokcount 42;^e:^e}
+bad-type>R n t /fs;r=rd "nonexistent-file-xyz.txt";?r{~_:~(tokcount 42);^e:^e}
 
 -- run: empty
 -- out: 0

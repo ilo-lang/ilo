@@ -68,6 +68,10 @@ impl ToolProvider for HttpProvider {
                     .get(&name)
                     .ok_or_else(|| ToolError::NotConfigured(name.clone()))?;
 
+                if let Err(msg) = crate::caps::active_caps().check_net(&endpoint.url) {
+                    return Err(ToolError::Http(name.clone(), msg));
+                }
+
                 let json_args: Vec<serde_json::Value> = args
                     .iter()
                     .map(|v| {

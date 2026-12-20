@@ -28,13 +28,13 @@ ENV: env key > R t t. env-or key default > t. env-all > R (M t t) t.
 
 FILES: rd path > R t t. rdl path > R (L t) t. wr path content. rdb path. wrl path lines.
 
-NAMING: Lowercase only, 1-3 chars preferred. Identifiers: [a-z][a-z0-9]*(-[a-z0-9]+)*. Hyphen joins segments: env-or. No capitals, no underscores in bindings. All 1-3 char lowercase names are likely reserved builtins. Use 4+ chars for locals: total, avg-v, count, name, result.
+NAMING: Lowercase identifiers `[a-z][a-z0-9]*(-[a-z0-9]+)*` (no capitals, no underscores). Prefer descriptive 4+ char single-word names (`total`, `count`, `item`, `rows`, `result`) to stay clear of short builtin names and avoid hyphen token splits. Lexer keywords (`fn def let var const if return true false nil type tool use wh ret brk cnt defer errdefer`) cannot be bindings (`ILO-P011`); builtin names shadow in value position.
 
-KEY BUILTINS (3-char): abs at avg b64 cat cel cos det dot env exp fld flt fmt fmod frq get grp has hdr inv len log lst lwr map max min mod now num ord pi pow pst put rdb rdl rev rgx rng rnd rou run sin slc spl srt str sum tan tau tl trm unq upr wra wrl wro zip. Also reserved: len sum map flt fld srt rev at hd tl pi rd wr ct. Use 4+ chars to avoid collisions.
+KEY BUILTINS (3-char): abs at avg b64 cat cel cos det dot env exp fld flt fmt fmod frq get grp has hdr inv len log lst lwr map max min mod now num ord pi pow pst put rdb rdl rev rgx rng rnd rou run sin slc spl srt str sum tan tau tl trm unq upr wra wrl wro zip.
 
-ERRORS: Diagnostics are JSON with code (ILO-XXXX), message, suggestion. Fix plans carry before/after edits. The repair loop sees the error and the fix plan. Common: ILO-T004 undefined variable, ILO-T006 arity mismatch, ILO-P003 parse error, ILO-P011 reserved name (now allowed as binding — shadows builtin in value position).
+ERRORS: Diagnostics are JSON (`--json` / `-j`) with code (`ILO-XXXX`), message, span, and typed `fix_plan`. Common: `ILO-T004` undefined variable, `ILO-T006` arity mismatch, `ILO-P003` parse error, `ILO-P011` reserved keyword, `ILO-W030` contract (`req`/`ens`), `ILO-W051` undeclared effect, `ILO-W060` unhandled `R`.
 
-ENGINE: Tree interpreter (default). Register VM + Cranelift JIT for hot paths. ilo build produces native binary. Functions with closures (map/flt/fld) run on VM (JIT bails). All engines pass the same test suite.
+ENGINE: Register bytecode VM (default), opt-in Cranelift JIT (`--jit`) & AOT (`ilo build`); tree interpreter is the reference oracle for `--cross-engine`. Use `--strict --sandbox --max-steps 100000` for fail-closed verification and execution.
 
 EXAMPLES:
 ```ilo

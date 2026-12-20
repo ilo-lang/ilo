@@ -120,23 +120,31 @@ pub struct NativeHttpBackend;
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 impl HttpBackend for NativeHttpBackend {
     fn get(&self, url: &str, headers: &[(String, String)]) -> Result<String, String> {
-        let mut req = minreq::get(url);
-        for (k, v) in headers {
-            req = req.with_header(k.as_str(), v.as_str());
-        }
-        req.send()
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.as_str().map(|s| s.to_owned()).map_err(|e| e.to_string()))
+        let caps = crate::caps::active_caps();
+        crate::caps::send_http_checked(&caps, url, |u, _| {
+            let mut req = minreq::get(u);
+            for (k, v) in headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        })
+        .and_then(|r| r.as_str().map(|s| s.to_owned()).map_err(|e| e.to_string()))
     }
 
     fn post(&self, url: &str, body: &str, headers: &[(String, String)]) -> Result<String, String> {
-        let mut req = minreq::post(url).with_body(body);
-        for (k, v) in headers {
-            req = req.with_header(k.as_str(), v.as_str());
-        }
-        req.send()
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.as_str().map(|s| s.to_owned()).map_err(|e| e.to_string()))
+        let caps = crate::caps::active_caps();
+        crate::caps::send_http_checked(&caps, url, |u, force_get| {
+            let mut req = if force_get {
+                minreq::get(u)
+            } else {
+                minreq::post(u).with_body(body)
+            };
+            for (k, v) in headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        })
+        .and_then(|r| r.as_str().map(|s| s.to_owned()).map_err(|e| e.to_string()))
     }
 
     fn get_stream(
@@ -145,7 +153,12 @@ impl HttpBackend for NativeHttpBackend {
         headers: &[(String, String)],
     ) -> Result<Box<dyn Iterator<Item = std::result::Result<String, std::io::Error>> + Send>, String>
     {
+        let caps = crate::caps::active_caps();
+        caps.check_net(url)?;
         let mut req = minreq::get(url);
+        if caps.is_restricted() {
+            req = req.with_max_redirects(0);
+        }
         for (k, v) in headers {
             req = req.with_header(k.as_str(), v.as_str());
         }
@@ -160,7 +173,12 @@ impl HttpBackend for NativeHttpBackend {
         headers: &[(String, String)],
     ) -> Result<Box<dyn Iterator<Item = std::result::Result<String, std::io::Error>> + Send>, String>
     {
+        let caps = crate::caps::active_caps();
+        caps.check_net(url)?;
         let mut req = minreq::post(url).with_body(body);
+        if caps.is_restricted() {
+            req = req.with_max_redirects(0);
+        }
         for (k, v) in headers {
             req = req.with_header(k.as_str(), v.as_str());
         }

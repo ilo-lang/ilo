@@ -2595,24 +2595,23 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
         }
         "check" => {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let (diags, _) = run_check_internal(source);
-            let clean = diags.is_empty();
-            let _diag_json: Vec<_> = diags.iter().map(diag_to_json).collect();
-            let text = if clean {
-                format!("OK: program is valid ({} diagnostics)", diags.len())
+            let strict = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
+            let (diags, _) = if strict {
+                run_check_internal_strict(source)
             } else {
-                let lines: Vec<_> = diags
-                    .iter()
-                    .map(|d| {
-                        let code = d.code.unwrap_or("");
-                        let msg = &d.message;
-                        format!("{}: {}", code, msg)
-                    })
-                    .collect();
-                lines.join("\n")
+                run_check_internal(source)
             };
+            let clean = diags.is_empty();
+            let diag_json: Vec<_> = diags.iter().map(diag_to_json).collect();
+            let payload = serde_json::json!({
+                "schemaVersion": 1,
+                "ok": clean,
+                "strict": strict,
+                "diagnostic_count": diag_json.len(),
+                "diagnostics": diag_json,
+            });
             serde_json::json!({
-                "content": [{"type": "text", "text": text}],
+                "content": [{"type": "text", "text": payload.to_string()}],
                 "isError": !clean
             })
         }
@@ -2628,23 +2627,65 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
                         .collect()
                 })
                 .unwrap_or_default();
+            let max_steps = args
+                .get("max_steps")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(100_000);
+            let strict = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
 
-            // Write source to temp file, run it
-            let path = std::env::temp_dir().join(format!("ilo-mcp-{}.@", std::process::id()));
+            // Create a unique unpredictable temp path so concurrent MCP calls
+            // never collide on `/tmp/ilo-mcp-{pid}.@`.
+            let mut nonce = [0u8; 8];
+            let _ = getrandom::getrandom(&mut nonce);
+            let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+            let path = std::env::temp_dir().join(format!(
+                "ilo-mcp-{}-{}.@",
+                std::process::id(),
+                nonce_hex
+            ));
             if let Err(e) = std::fs::write(&path, source) {
                 return serde_json::json!({
                     "content": [{"type": "text", "text": format!("Error writing temp file: {}", e)}],
                     "isError": true
                 });
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
 
-            let mut cmd_args = vec![path.to_string_lossy().to_string()];
+            // Fail closed: legacy MCP `run` now enforces `--sandbox` and `--max-steps`
+            // by default so callers cannot bypass capabilities through the `run` tool.
+            let mut cmd_args = vec![
+                "run".to_string(),
+                "--sandbox".to_string(),
+                "--max-steps".to_string(),
+                max_steps.to_string(),
+            ];
+            if strict {
+                cmd_args.push("--strict".to_string());
+            }
+            for (json_key, cli_flag) in [
+                ("allow_http", "--allow-http"),
+                ("allow_fs", "--allow-fs"),
+                ("allow_net", "--allow-net"),
+                ("allow_io", "--allow-io"),
+                ("allow_env", "--allow-env"),
+                ("allow_read", "--allow-read"),
+                ("allow_write", "--allow-write"),
+                ("allow_run", "--allow-run"),
+            ] {
+                if let Some(val) = args.get(json_key).and_then(|v| v.as_str()) {
+                    cmd_args.push(format!("{cli_flag}={val}"));
+                }
+            }
+            cmd_args.push(path.to_string_lossy().to_string());
             if func != "main" {
                 cmd_args.push(func.to_string());
             }
             cmd_args.extend(cli_args);
 
-            // Use the existing run pipeline
             let output = std::process::Command::new(
                 std::env::current_exe().unwrap_or_else(|_| "ilo".into()),
             )
@@ -4695,6 +4736,95 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         (found, filtered)
     };
 
+    // Extract --strict, --sandbox, --allow-*, and --max-steps flags from anywhere
+    // in bare-positional invocations (`ilo --sandbox file.@`, `ilo file.@ --strict`, etc.)
+    // so bare `ilo file.@` enforces identical verification and capability rails to `ilo run`.
+    let mut bare_strict = false;
+    let mut bare_sandbox = false;
+    let mut bare_allow_http: Option<String> = None;
+    let mut bare_allow_fs: Option<String> = None;
+    let mut bare_allow_net: Option<String> = None;
+    let mut bare_allow_io: Option<String> = None;
+    let mut bare_allow_read: Option<String> = None;
+    let mut bare_allow_write: Option<String> = None;
+    let mut bare_allow_run: Option<String> = None;
+    let mut bare_allow_env: Option<String> = None;
+    let mut bare_max_steps: Option<u64> = None;
+    let args = {
+        let mut filtered: Vec<String> = Vec::with_capacity(args.len());
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if a == "--strict" {
+                bare_strict = true;
+                i += 1;
+            } else if a == "--sandbox" {
+                bare_sandbox = true;
+                i += 1;
+            } else if let Some(val) = a.strip_prefix("--max-steps=") {
+                match val.parse::<u64>() {
+                    Ok(n) => bare_max_steps = Some(n),
+                    Err(_) => {
+                        eprintln!("error: invalid --max-steps value: {val}");
+                        return 1;
+                    }
+                }
+                i += 1;
+            } else if a == "--max-steps" {
+                if i + 1 < args.len() {
+                    match args[i + 1].parse::<u64>() {
+                        Ok(n) => bare_max_steps = Some(n),
+                        Err(_) => {
+                            eprintln!("error: invalid --max-steps value: {}", args[i + 1]);
+                            return 1;
+                        }
+                    }
+                    i += 2;
+                } else {
+                    eprintln!("error: --max-steps requires a numeric argument");
+                    return 1;
+                }
+            } else {
+                let mut matched_allow = false;
+                for (flag, slot) in [
+                    ("--allow-http", &mut bare_allow_http),
+                    ("--allow-fs", &mut bare_allow_fs),
+                    ("--allow-net", &mut bare_allow_net),
+                    ("--allow-io", &mut bare_allow_io),
+                    ("--allow-read", &mut bare_allow_read),
+                    ("--allow-write", &mut bare_allow_write),
+                    ("--allow-run", &mut bare_allow_run),
+                    ("--allow-env", &mut bare_allow_env),
+                ] {
+                    if let Some(val) = a.strip_prefix(&format!("{flag}=")) {
+                        *slot = Some(val.to_string());
+                        i += 1;
+                        matched_allow = true;
+                        break;
+                    } else if a == flag {
+                        if i + 1 < args.len() {
+                            *slot = Some(args[i + 1].clone());
+                            i += 2;
+                            matched_allow = true;
+                            break;
+                        } else {
+                            eprintln!("error: {flag} requires a value");
+                            return 1;
+                        }
+                    }
+                }
+                if !matched_allow {
+                    filtered.push(args[i].clone());
+                    i += 1;
+                }
+            }
+        }
+        filtered
+    };
+    if let Some(steps) = bare_max_steps {
+        ilo::runtime_guard::set_max_steps(steps);
+    }
+
     // Override with clap-parsed global flags if they were set
     let mode = if global.ansi {
         OutputMode::Ansi
@@ -5054,16 +5184,16 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         ast: pre_ast,
         tools_path: tools_config_path,
         mcp_path: mcp_config_path,
-        strict: false,
-        sandbox: false,
-        allow_http: None,
-        allow_fs: None,
-        allow_net: None,
-        allow_io: None,
-        allow_read: None,
-        allow_write: None,
-        allow_run: None,
-        allow_env: None,
+        strict: bare_strict,
+        sandbox: bare_sandbox,
+        allow_http: bare_allow_http,
+        allow_fs: bare_allow_fs,
+        allow_net: bare_allow_net,
+        allow_io: bare_allow_io,
+        allow_read: bare_allow_read,
+        allow_write: bare_allow_write,
+        allow_run: bare_allow_run,
+        allow_env: bare_allow_env,
         rest,
     };
     dispatch_run(run_args, mode, explicit_json, no_hints, silent)
@@ -5176,6 +5306,14 @@ fn format_literal(lit: &ast::Literal) -> String {
 /// Run the full check pipeline and return all enriched diagnostics.
 /// Used by both `check_cmd` (which prints them) and `fix_cmd` (which applies fix_plans).
 fn run_check_internal(source_arg: &str) -> (Vec<Diagnostic>, bool) {
+    run_check_internal_opts(source_arg, false)
+}
+
+fn run_check_internal_strict(source_arg: &str) -> (Vec<Diagnostic>, bool) {
+    run_check_internal_opts(source_arg, true)
+}
+
+fn run_check_internal_opts(source_arg: &str, strict: bool) -> (Vec<Diagnostic>, bool) {
     let (source, is_file) = if std::path::Path::new(source_arg).is_file() {
         maybe_warn_ilo_ext(source_arg);
         match std::fs::read_to_string(source_arg) {
@@ -5266,7 +5404,7 @@ fn run_check_internal(source_arg: &str) -> (Vec<Diagnostic>, bool) {
         diags.push(enrich(Diagnostic::from(e)));
     }
 
-    let verify_result = verify::verify_with_effects(&program, false);
+    let verify_result = verify::verify_with_effects_strict(&program, false, strict);
     for w in &verify_result.warnings {
         diags.push(enrich(Diagnostic::from(w)));
     }
@@ -5274,7 +5412,9 @@ fn run_check_internal(source_arg: &str) -> (Vec<Diagnostic>, bool) {
         diags.push(enrich(Diagnostic::from(e)));
     }
 
-    let had_errors = !verify_result.errors.is_empty() || !parse_errors.is_empty();
+    let had_errors = !verify_result.errors.is_empty()
+        || !parse_errors.is_empty()
+        || (strict && !verify_result.warnings.is_empty());
     (diags, had_errors)
 }
 
@@ -5531,7 +5671,7 @@ fn check_cmd(
     // cumulative so the caller sees every issue in one pass, not a
     // fix-one-rerun-find-next loop. Verifier itself is robust to
     // partially-broken ASTs.
-    let verify_result = verify::verify_with_effects(&program, show_effects);
+    let verify_result = verify::verify_with_effects_strict(&program, show_effects, strict);
     for w in &verify_result.warnings {
         report_diagnostic(&enrich(Diagnostic::from(w)), mode);
         had_warnings = true;
@@ -6072,7 +6212,7 @@ fn dispatch_run(
 
     let mut had_warnings = false;
     if !ast_dump_mode {
-        let verify_result = verify::verify(&program);
+        let verify_result = verify::verify_with_effects_strict(&program, false, r.strict);
         for w in &verify_result.warnings {
             report_diagnostic(&Diagnostic::from(w).with_source(source.clone()), mode);
             had_warnings = true;
@@ -6905,23 +7045,24 @@ fn run_default(
     // VM compile/run rejects (e.g. shapes the VM doesn't yet support).
     if let Ok(compiled) = vm::compile(program) {
         interpreter::clear_observations();
-        match vm::run_with_caps(&compiled, func_name, args.clone(), caps.clone()) {
+        return match vm::run_with_caps(&compiled, func_name, args, caps) {
             Ok(val) => {
                 let obs = observations_to_json(source, &interpreter::take_observations());
                 print_value_with_observations(&val, explicit_json, suppress, &obs);
-                return program_exit_code(&val);
+                program_exit_code(&val)
             }
-            Err(_e) => {
-                // Fall through to the tree interpreter — the VM's error
-                // reporting may not match the interpreter's diagnostics,
-                // and the interpreter is the canonical reference
-                // semantics. Preserves prior behaviour for any program the
-                // bytecode VM rejects.
+            Err(e) => {
+                // Never silently re-run from line 1 on the tree interpreter after
+                // the VM has already started executing — doing so double-executes
+                // side effects and masks VM step-limit / capability diagnostics.
+                report_diagnostic(&Diagnostic::from(&e).with_source(source.to_string()), mode);
+                1
             }
-        }
+        };
     }
 
-    // Fall back to interpreter
+    // Only fall back to the tree interpreter when `vm::compile` rejected an
+    // unsupported AST shape BEFORE executing a single instruction.
     interpreter::clear_observations();
     match interpreter::run_with_caps(program, func_name, args, caps) {
         Ok(val) => {

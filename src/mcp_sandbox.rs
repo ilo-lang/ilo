@@ -620,8 +620,41 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
         engines_verified: &engines_verified,
     };
 
+    let joined_stdout = stdout_lines.join("\n");
     let (signed_receipt, out_receipt_path) = if let Some(ref rp) = receipt_path {
-        match receipt::sign_and_write_receipt(&receipt_input, rp, key_path.as_deref()) {
+        let minted = receipt::sign_receipt_in_memory(&receipt_input, key_path.as_deref(), true)
+            .and_then(|mut r| {
+                receipt::bind_runtime_outputs_and_resign(
+                    &mut r,
+                    &joined_stdout,
+                    &observations,
+                    key_path.as_deref(),
+                    cwd.as_deref(),
+                )?;
+                let pretty = serde_json::to_string_pretty(&r).map_err(|e| {
+                    receipt::ReceiptError::verify_failed(format!(
+                        "failed to format receipt JSON: {e}"
+                    ))
+                })?;
+                if let Some(parent) = rp.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        receipt::ReceiptError::verify_failed(format!(
+                            "cannot create receipt parent dir '{}': {e}",
+                            parent.display()
+                        ))
+                    })?;
+                }
+                std::fs::write(rp, format!("{pretty}\n")).map_err(|e| {
+                    receipt::ReceiptError::verify_failed(format!(
+                        "cannot write receipt '{}': {e}",
+                        rp.display()
+                    ))
+                })?;
+                Ok(r)
+            });
+        match minted {
             Ok(r) => (
                 serde_json::to_value(&r).ok(),
                 Some(rp.to_string_lossy().into_owned()),
@@ -636,7 +669,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                 return SandboxRunPayload {
                     ok: false,
                     exit_code: 1,
-                    stdout: stdout_lines.join("\n"),
+                    stdout: joined_stdout,
                     observations,
                     tests_passed,
                     engines_verified,
@@ -647,7 +680,18 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
             }
         }
     } else if let Some(ref kp) = key_path {
-        match receipt::sign_receipt_in_memory(&receipt_input, Some(kp), false) {
+        let minted =
+            receipt::sign_receipt_in_memory(&receipt_input, Some(kp), false).and_then(|mut r| {
+                receipt::bind_runtime_outputs_and_resign(
+                    &mut r,
+                    &joined_stdout,
+                    &observations,
+                    Some(kp),
+                    cwd.as_deref(),
+                )?;
+                Ok(r)
+            });
+        match minted {
             Ok(r) => (serde_json::to_value(&r).ok(), None),
             Err(e) => {
                 diagnostics.push(serde_json::json!({
@@ -658,7 +702,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                 return SandboxRunPayload {
                     ok: false,
                     exit_code: 1,
-                    stdout: stdout_lines.join("\n"),
+                    stdout: joined_stdout,
                     observations,
                     tests_passed,
                     engines_verified,
@@ -683,14 +727,24 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     .is_ok()
             })
             .and_then(|_| receipt::sign_receipt_in_memory(&receipt_input, None, false).ok())
-            .and_then(|r| serde_json::to_value(&r).ok());
+            .and_then(|mut r| {
+                receipt::bind_runtime_outputs_and_resign(
+                    &mut r,
+                    &joined_stdout,
+                    &observations,
+                    None,
+                    cwd.as_deref(),
+                )
+                .ok()?;
+                serde_json::to_value(&r).ok()
+            });
         (inline, None)
     };
 
     SandboxRunPayload {
         ok: true,
         exit_code: 0,
-        stdout: stdout_lines.join("\n"),
+        stdout: joined_stdout,
         observations,
         tests_passed,
         engines_verified,

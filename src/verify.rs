@@ -24,6 +24,19 @@ enum GuardPattern {
     Less(String, String),
 }
 
+impl GuardPattern {
+    fn var_name(&self) -> &str {
+        match self {
+            GuardPattern::Equal(v, _)
+            | GuardPattern::NotEqual(v, _)
+            | GuardPattern::GreaterEq(v, _)
+            | GuardPattern::Greater(v, _)
+            | GuardPattern::LessEq(v, _)
+            | GuardPattern::Less(v, _) => v.as_str(),
+        }
+    }
+}
+
 /// Extract the post-guard fact that holds when a braceless early-return guard
 /// (`cond early_ret`) does NOT trigger.
 ///
@@ -265,6 +278,163 @@ fn expr_references_var(expr: &Expr, var: &str) -> bool {
 }
 
 /// Return true if `var` is referenced anywhere inside `stmts`.
+/// True if a local Result-typed variable `var` is genuinely handled (matched,
+/// unwrapped, coalesced, propagated, returned, or passed to a user function —
+/// NOT merely printed/observed/evaluated in a discarded expression) in `stmts`.
+fn stmts_handle_result_var(stmts: &[Spanned<Stmt>], var: &str, in_loop: bool) -> bool {
+    for (idx, spanned) in stmts.iter().enumerate() {
+        let is_tail = !in_loop && idx + 1 == stmts.len();
+        let handled = match &spanned.node {
+            Stmt::Return(expr) => expr_references_var(expr, var),
+            Stmt::Expr(expr) => {
+                if is_tail && expr_references_var(expr, var) && !is_pure_sink_call(expr) {
+                    true
+                } else {
+                    expr_handles_result_var(expr, var)
+                }
+            }
+            Stmt::Let { value, .. } | Stmt::Destructure { value, .. } => {
+                expr_handles_result_var(value, var)
+            }
+            Stmt::Defer { expr, .. } => expr_handles_result_var(expr, var),
+            Stmt::Break(Some(expr)) => expr_references_var(expr, var),
+            Stmt::Break(None) | Stmt::Continue => false,
+            Stmt::Guard {
+                condition,
+                body,
+                else_body,
+                braceless,
+                ..
+            } => {
+                expr_handles_result_var(condition, var)
+                    || stmts_handle_result_var(body, var, in_loop && !*braceless)
+                    || else_body
+                        .as_deref()
+                        .is_some_and(|eb| stmts_handle_result_var(eb, var, in_loop))
+            }
+            Stmt::Match { subject, arms } => {
+                subject.as_ref().is_some_and(|s| {
+                    expr_references_var(s, var) || expr_handles_result_var(s, var)
+                }) || arms
+                    .iter()
+                    .any(|a| stmts_handle_result_var(&a.body, var, in_loop))
+            }
+            Stmt::ForEach {
+                collection, body, ..
+            } => {
+                expr_handles_result_var(collection, var) || stmts_handle_result_var(body, var, true)
+            }
+            Stmt::ForRange {
+                start,
+                end,
+                step,
+                body,
+                ..
+            } => {
+                expr_handles_result_var(start, var)
+                    || expr_handles_result_var(end, var)
+                    || step
+                        .as_ref()
+                        .is_some_and(|s| expr_handles_result_var(s, var))
+                    || stmts_handle_result_var(body, var, true)
+            }
+            Stmt::While { condition, body } => {
+                expr_handles_result_var(condition, var) || stmts_handle_result_var(body, var, true)
+            }
+        };
+        if handled {
+            return true;
+        }
+    }
+    false
+}
+
+/// Builtins that merely inspect/format/log a value without handling a `Result`'s
+/// error channel (`prnt r`, `fmt "{}" r`, `str r`, `#observe "r" r`).
+fn is_pure_sink_call(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Call { function, unwrap, .. }
+            if !unwrap.is_any()
+                && matches!(
+                    function.as_str(),
+                    "prnt" | "print" | "fmt" | "str" | "__observe" | "type-of"
+                )
+    )
+}
+
+fn expr_handles_result_var(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Match { subject, arms } => {
+            subject
+                .as_ref()
+                .is_some_and(|s| expr_references_var(s, var) || expr_handles_result_var(s, var))
+                || arms
+                    .iter()
+                    .any(|a| stmts_handle_result_var(&a.body, var, false))
+        }
+        Expr::NilCoalesce { value, default } => {
+            expr_references_var(value, var) || expr_handles_result_var(default, var)
+        }
+        Expr::Call {
+            function,
+            args,
+            unwrap,
+            ..
+        } => {
+            if is_pure_sink_call(expr) {
+                return args.iter().any(|a| expr_handles_result_var(a, var));
+            }
+            // Explicit handling builtins (`default-on-err`), unwrap/pipe-propagate,
+            // or delegating `var` directly to a user function.
+            let is_handler_builtin = matches!(function.as_str(), "default-on-err" | "unwrap");
+            if unwrap.is_any()
+                || is_handler_builtin
+                || crate::builtins::Builtin::from_name(function).is_none()
+            {
+                if args.iter().any(|a| expr_references_var(a, var)) {
+                    return true;
+                }
+            }
+            args.iter().any(|a| expr_handles_result_var(a, var))
+        }
+        Expr::BinOp { left, right, .. } => {
+            expr_handles_result_var(left, var) || expr_handles_result_var(right, var)
+        }
+        Expr::UnaryOp { operand, .. }
+        | Expr::Ok(operand)
+        | Expr::Err(operand)
+        | Expr::Todo(operand)
+        | Expr::Panic(operand)
+        | Expr::Field {
+            object: operand, ..
+        } => expr_handles_result_var(operand, var),
+        Expr::Index { object, .. } => expr_handles_result_var(object, var),
+        Expr::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_handles_result_var(condition, var)
+                || expr_handles_result_var(then_expr, var)
+                || expr_handles_result_var(else_expr, var)
+        }
+        Expr::List(items) => items.iter().any(|i| expr_handles_result_var(i, var)),
+        Expr::Record { fields, .. } | Expr::AnonRecord { fields } => {
+            fields.iter().any(|(_, v)| expr_handles_result_var(v, var))
+        }
+        Expr::With { object, updates } => {
+            expr_handles_result_var(object, var)
+                || updates.iter().any(|(_, v)| expr_handles_result_var(v, var))
+        }
+        Expr::MakeClosure { captures, .. } => {
+            captures.iter().any(|c| expr_handles_result_var(c, var))
+        }
+        Expr::Literal(_) | Expr::Ref(_) => false,
+    }
+}
+
+#[allow(dead_code)]
 fn stmts_reference_var(stmts: &[Spanned<Stmt>], var: &str) -> bool {
     for spanned in stmts {
         let hit = match &spanned.node {
@@ -508,6 +678,9 @@ struct VerifyContext {
     /// collapsed `ILO-T005` cross-reference for, so call sites #2..N stay
     /// silent. Reset per `verify()` call (lives on VerifyContext).
     suppressed_undef_reported: std::collections::HashSet<String>,
+    /// When true (`--strict`), `main` and script-mode bodies are NOT exempt from
+    /// `ILO-W051` effect-sigil enforcement.
+    strict: bool,
 }
 
 type Scope = Vec<HashMap<String, Ty>>;
@@ -631,30 +804,65 @@ fn collect_stmt_effects(
     }
 }
 
+fn is_hof_callable_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "map"
+            | "flt"
+            | "fld"
+            | "mapr"
+            | "par-map"
+            | "spawn"
+            | "srt"
+            | "rsrt"
+            | "ct"
+            | "grp"
+            | "partition"
+            | "uniqby"
+            | "any"
+            | "all"
+            | "find"
+            | "pairwise"
+    )
+}
+
+fn add_callee_effects(
+    callee: &str,
+    fn_effects: &HashMap<String, HashSet<crate::ast::Effect>>,
+    functions: &HashMap<String, FuncSig>,
+    out: &mut HashSet<crate::ast::Effect>,
+) {
+    use crate::ast::Effect;
+    if let Some(b) = crate::builtins::Builtin::from_name(callee) {
+        if let Some(eff) = b.effect() {
+            out.insert(eff);
+        }
+    } else if let Some(effs) = fn_effects.get(callee) {
+        for e in effs {
+            out.insert(*e);
+        }
+    } else if functions.contains_key(callee) {
+        // Not a builtin, not in fn_effects, but in functions -> external tool.
+        out.insert(Effect::Http);
+    }
+}
+
 fn collect_expr_effects(
     expr: &Expr,
     fn_effects: &HashMap<String, HashSet<crate::ast::Effect>>,
     functions: &HashMap<String, FuncSig>,
     out: &mut HashSet<crate::ast::Effect>,
 ) {
-    use crate::ast::Effect;
     match expr {
         Expr::Call { function, args, .. } => {
-            // Check if it's a builtin with an effect.
-            if let Some(b) = crate::builtins::Builtin::from_name(function) {
-                if let Some(eff) = b.effect() {
-                    out.insert(eff);
-                }
-            } else if let Some(effs) = fn_effects.get(function) {
-                // User function with declared effects (transitive).
-                for e in effs {
-                    out.insert(*e);
-                }
-            } else if functions.contains_key(function) {
-                // Not a builtin, not in fn_effects, but in functions → it's a tool.
-                out.insert(Effect::Http);
+            add_callee_effects(function, fn_effects, functions, out);
+            // Propagate effects from function references passed to HOFs (`map rd paths`,
+            // `par-map my_http_fn urls`, `spawn my_fs_fn`, etc.).
+            if is_hof_callable_builtin(function)
+                && let Some(Expr::Ref(fn_ref)) = args.first()
+            {
+                add_callee_effects(fn_ref, fn_effects, functions, out);
             }
-            // Recurse into args.
             for a in args {
                 collect_expr_effects(a, fn_effects, functions, out);
             }
@@ -711,7 +919,10 @@ fn collect_expr_effects(
             collect_expr_effects(then_expr, fn_effects, functions, out);
             collect_expr_effects(else_expr, fn_effects, functions, out);
         }
-        Expr::MakeClosure { captures, .. } => {
+        Expr::MakeClosure {
+            fn_name, captures, ..
+        } => {
+            add_callee_effects(fn_name, fn_effects, functions, out);
             for c in captures {
                 collect_expr_effects(c, fn_effects, functions, out);
             }
@@ -905,15 +1116,20 @@ fn subst_return_ty(
     }
 }
 
-/// Two types are compatible if either is Unknown, or they're structurally equal.
+/// Two types are compatible if either is Unknown, or `actual` (`a`) can safely
+/// flow into `expected` (`b`).
+///
+/// Null safety: `nil` and concrete `T` may flow into `O T`, but nullable `O T`
+/// is NOT silently compatible with non-optional `T` — callers must unwrap with
+/// `??`, `?`, or `!`/`!!`.
 fn compatible(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Unknown, _) | (_, Ty::Unknown) => true,
-        // Optional: nil is always compatible with Optional; inner type is also compatible.
-        (Ty::Nil, Ty::Optional(_)) | (Ty::Optional(_), Ty::Nil) => true,
+        // Optional: nil and concrete inner T can flow into O T; O T cannot silently flow into T.
+        (Ty::Nil, Ty::Optional(_)) => true,
         (Ty::Optional(a), Ty::Optional(b)) => compatible(a, b),
         (inner, Ty::Optional(b)) => compatible(inner, b),
-        (Ty::Optional(a), inner) => compatible(a, inner),
+        (Ty::Optional(_), _) => false,
         // Sum types are interchangeable with text (they're text at runtime).
         (Ty::Sum(_), Ty::Text) | (Ty::Text, Ty::Sum(_)) => true,
         (Ty::Sum(a), Ty::Sum(b)) => a == b,
@@ -2589,7 +2805,7 @@ fn builtin_check_args(
                 return (ret, errors);
             }
             if arg_types.len() == 2 {
-                // srt key-fn xs — sort by key function
+                // srt key-fn xs — sort by 1-arg key function
                 if let Some(fn_ty) = arg_types.first()
                     && !matches!(fn_ty, Ty::Fn(_, _) | Ty::Unknown)
                 {
@@ -2598,6 +2814,21 @@ fn builtin_check_args(
                         function: func_ctx.to_string(),
                         message: format!("'srt' key arg must be a function (F ...), got {fn_ty}"),
                         hint: Some("pass a function name: srt key-fn xs".to_string()),
+                        span,
+                        is_warning: false,
+                    });
+                }
+                if let Some(Ty::Fn(params, _)) = arg_types.first()
+                    && params.len() != 1
+                {
+                    errors.push(VerifyError {
+                        code: "ILO-T013",
+                        function: func_ctx.to_string(),
+                        message: format!(
+                            "'srt' key fn must take 1 arg (elem), got {} args (srt sorts by key, not comparator)",
+                            params.len()
+                        ),
+                        hint: Some("use a 1-arg key extractor (e.g. `srt {x> x} xs`) or `rsrt` for descending order".to_string()),
                         span,
                         is_warning: false,
                     });
@@ -2677,7 +2908,7 @@ fn builtin_check_args(
                 return (ret, errors);
             }
             if arg_types.len() == 2 {
-                // rsrt key-fn xs — descending sort by key function
+                // rsrt key-fn xs — descending sort by 1-arg key function
                 if let Some(fn_ty) = arg_types.first()
                     && !matches!(fn_ty, Ty::Fn(_, _) | Ty::Unknown)
                 {
@@ -2686,6 +2917,21 @@ fn builtin_check_args(
                         function: func_ctx.to_string(),
                         message: format!("'rsrt' key arg must be a function (F ...), got {fn_ty}"),
                         hint: Some("pass a function name: rsrt key-fn xs".to_string()),
+                        span,
+                        is_warning: false,
+                    });
+                }
+                if let Some(Ty::Fn(params, _)) = arg_types.first()
+                    && params.len() != 1
+                {
+                    errors.push(VerifyError {
+                        code: "ILO-T013",
+                        function: func_ctx.to_string(),
+                        message: format!(
+                            "'rsrt' key fn must take 1 arg (elem), got {} args (rsrt sorts by key, not comparator)",
+                            params.len()
+                        ),
+                        hint: Some("use a 1-arg key extractor (e.g. `rsrt {x> x} xs`)".to_string()),
                         span,
                         is_warning: false,
                     });
@@ -5025,7 +5271,42 @@ fn builtin_check_args(
             };
             (ret, errors)
         }
-        _ => (Ty::Unknown, errors),
+        _ => {
+            let ret = BUILTINS
+                .iter()
+                .find(|(bname, _, _)| *bname == name)
+                .map(|(_, _, ret_s)| parse_builtin_ret_ty(ret_s))
+                .unwrap_or(Ty::Unknown);
+            (ret, errors)
+        }
+    }
+}
+
+/// Parse a `BUILTINS` table return-type signature string into a concrete `Ty`
+/// so builtins without custom arms in `builtin_check_args` (such as `dirname`,
+/// `basename`, `pathjoin`, `idxof`, `isfile`, `isdir`, `fsize`, `mtime`) get
+/// accurate return types instead of falling back to `Ty::Unknown`.
+fn parse_builtin_ret_ty(s: &str) -> Ty {
+    match s.trim() {
+        "n" => Ty::Number,
+        "t" => Ty::Text,
+        "b" => Ty::Bool,
+        "nil" => Ty::Nil,
+        "O n" => Ty::Optional(Box::new(Ty::Number)),
+        "O t" => Ty::Optional(Box::new(Ty::Text)),
+        "L n" => Ty::List(Box::new(Ty::Number)),
+        "L t" => Ty::List(Box::new(Ty::Text)),
+        "L (L n)" => Ty::List(Box::new(Ty::List(Box::new(Ty::Number)))),
+        "L (L t)" => Ty::List(Box::new(Ty::List(Box::new(Ty::Text)))),
+        "R t t" => Ty::Result(Box::new(Ty::Text), Box::new(Ty::Text)),
+        "R n t" => Ty::Result(Box::new(Ty::Number), Box::new(Ty::Text)),
+        "R (L t) t" => Ty::Result(Box::new(Ty::List(Box::new(Ty::Text))), Box::new(Ty::Text)),
+        "R _ t" => Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::Text)),
+        "R (M t _) t" => Ty::Result(
+            Box::new(Ty::Map(Box::new(Ty::Text), Box::new(Ty::Unknown))),
+            Box::new(Ty::Text),
+        ),
+        _ => Ty::Unknown,
     }
 }
 
@@ -5043,6 +5324,7 @@ impl VerifyContext {
             parse_failed_fns: HashMap::new(),
             glued_eq_binding_sites: std::collections::HashSet::new(),
             suppressed_undef_reported: std::collections::HashSet::new(),
+            strict: false,
         }
     }
 
@@ -5582,7 +5864,8 @@ impl VerifyContext {
     fn verify_effect_sigils(&mut self, program: &Program) {
         use crate::ast::Effect;
 
-        // Build a map of function name -> declared effect sigils for transitive checks.
+        // Build a fixed-point transitive effect map across all functions (including
+        // lifted anonymous lambdas `__lam_*` which have no explicit sigil list).
         let mut fn_effects: HashMap<String, HashSet<Effect>> = HashMap::new();
         for decl in &program.declarations {
             if let Decl::Function {
@@ -5592,6 +5875,29 @@ impl VerifyContext {
             } = decl
             {
                 fn_effects.insert(name.clone(), effect_sigils.iter().copied().collect());
+            }
+        }
+        for _ in 0..8 {
+            let mut changed = false;
+            let snapshot = fn_effects.clone();
+            for decl in &program.declarations {
+                if let Decl::Function { name, body, .. } = decl
+                    && !self.parse_failed_fns.contains_key(name)
+                {
+                    let mut actual = HashSet::new();
+                    collect_body_effects(body, &snapshot, &self.functions, &mut actual);
+                    let entry = fn_effects.entry(name.clone()).or_default();
+                    let before = entry.len();
+                    for e in actual {
+                        entry.insert(e);
+                    }
+                    if entry.len() != before {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
             }
         }
 
@@ -5609,13 +5915,18 @@ impl VerifyContext {
             if self.parse_failed_fns.contains_key(name) {
                 continue;
             }
-            // main is the entry point — it implicitly has all effects.
-            // Warning on it makes the canonical hello-world noisy (ILO-531).
-            if name == "main" {
+            // Lifted closures (`__lam_*`) cannot carry user-written effect sigils;
+            // their inferred effects are enforced on their enclosing caller.
+            if name.starts_with("__lam_") {
+                continue;
+            }
+            // In non-strict mode, `main` implicitly permits effects so quick
+            // hello-world scripts stay quiet (ILO-531). Under `--strict`, `main`
+            // and script-mode programs MUST declare their effects explicitly.
+            if name == "main" && !self.strict {
                 continue;
             }
             let declared: HashSet<Effect> = effect_sigils.iter().copied().collect();
-            // Collect effects actually used in the body.
             let mut actual: HashSet<Effect> = HashSet::new();
             collect_body_effects(body, &fn_effects, &self.functions, &mut actual);
 
@@ -5842,7 +6153,7 @@ impl VerifyContext {
                         self.check_preconditions_in_stmts(caller, eb, preconds, &guards);
                     }
                 }
-                Stmt::Let { value, .. } => {
+                Stmt::Let { name, value, .. } => {
                     self.check_preconditions_in_expr(
                         caller,
                         value,
@@ -5850,6 +6161,9 @@ impl VerifyContext {
                         preconds,
                         &guards,
                     );
+                    // Reassignment invalidates any prior guard fact about `name`
+                    // so `=b 0 ^"err"; b=0; div a b` cannot statically pass `req b!=0`.
+                    guards.retain(|g| g.var_name() != name.as_str());
                 }
                 Stmt::Expr(expr) => {
                     self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
@@ -5860,7 +6174,9 @@ impl VerifyContext {
                 Stmt::Break(Some(expr)) => {
                     self.check_preconditions_in_expr(caller, expr, spanned.span, preconds, &guards);
                 }
-                Stmt::Destructure { value, .. } => {
+                Stmt::Destructure {
+                    bindings, value, ..
+                } => {
                     self.check_preconditions_in_expr(
                         caller,
                         value,
@@ -5868,6 +6184,7 @@ impl VerifyContext {
                         preconds,
                         &guards,
                     );
+                    guards.retain(|g| !bindings.iter().any(|n| n == g.var_name()));
                 }
                 Stmt::Match { subject, arms, .. } => {
                     if let Some(s) = subject {
@@ -6261,12 +6578,14 @@ impl VerifyContext {
                 );
             }
             // (b) A `Stmt::Let` binding a new local variable of type `R ok err`
-            //     that is never referenced/handled in any subsequent statement.
+            //     that is never genuinely handled (matched, unwrapped, coalesced,
+            //     returned, or delegated) in any subsequent statement. Merely
+            //     printing or observing `r` (`prnt r`) does NOT handle `^e`.
             if let Stmt::Let { name, .. } = &spanned.node
                 && name != "_"
                 && !let_was_outer
                 && let Some(bound_ty @ Ty::Result(_, _)) = scope_lookup(scope, name).cloned()
-                && !stmts_reference_var(&stmts[i + 1..], name)
+                && !stmts_handle_result_var(&stmts[i + 1..], name, self.in_loop)
             {
                 self.warn(
                     "ILO-W060",
@@ -7344,7 +7663,7 @@ impl VerifyContext {
                         } else {
                             arg_ty
                         };
-                        if !compatible_ext(param_ty, effective_arg, &self.types) {
+                        if !compatible_ext(effective_arg, param_ty, &self.types) {
                             let hint = match (param_ty, effective_arg) {
                                 (Ty::Text, Ty::Number) => {
                                     Some("use 'str' to convert number to text".to_string())
@@ -7393,7 +7712,7 @@ impl VerifyContext {
                         for (i, (param_ty, arg_ty)) in
                             param_types.iter().zip(arg_types.iter()).enumerate()
                         {
-                            if !compatible_ext(param_ty, arg_ty, &self.types) {
+                            if !compatible_ext(arg_ty, param_ty, &self.types) {
                                 self.err(
                                     "ILO-T007",
                                     func,
@@ -8238,7 +8557,7 @@ ilo has no tuple type."
                 // List(T) += T → List(T)
                 match lt {
                     Ty::List(inner) => {
-                        if !compatible(inner, rt) {
+                        if !compatible(rt, inner) {
                             self.err(
                                 "ILO-T011",
                                 func,
@@ -8787,12 +9106,24 @@ fn check_unconditional_recursion(program: &Program, errors: &mut Vec<VerifyError
 }
 
 pub fn verify(program: &Program) -> VerifyResult {
-    verify_with_effects(program, false)
+    verify_with_effects_strict(program, false, false)
 }
 
 /// Run static verification; optionally populate `VerifyResult::effects`.
 pub fn verify_with_effects(program: &Program, show_effects: bool) -> VerifyResult {
+    verify_with_effects_strict(program, show_effects, false)
+}
+
+/// Run static verification with explicit `strict` flag (`--strict`).
+/// When `strict` is true, `main` and script-mode entry points are NOT exempt
+/// from `ILO-W051` effect-sigil checking.
+pub fn verify_with_effects_strict(
+    program: &Program,
+    show_effects: bool,
+    strict: bool,
+) -> VerifyResult {
     let mut ctx = VerifyContext::new();
+    ctx.strict = strict;
     ctx.parse_failed_fns = program.parse_failed_fns.clone();
     ctx.glued_eq_binding_sites = program.glued_eq_binding_sites.clone();
 
@@ -12473,8 +12804,10 @@ mod tests {
 
     #[test]
     fn compat_optional_to_inner_return() {
-        // Body returns O n; expected n → compatible(O n, n) (line 184)
-        assert!(parse_and_verify("f x:O n>n;x").is_ok());
+        // Null safety: nullable O n MUST NOT silently flow into non-optional n.
+        assert!(parse_and_verify("f x:O n>n;x").is_err());
+        // Unwrapping via nil-coalesce `??` satisfies non-optional n cleanly.
+        assert!(parse_and_verify("f x:O n>n;??x 0").is_ok());
     }
 
     // ── compatible(): Sum+Text, Fn+Fn (lines 186-198) ────────────────────────

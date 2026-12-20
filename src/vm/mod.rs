@@ -998,6 +998,13 @@ pub(crate) fn is_tree_bridge_eligible(b: crate::builtins::Builtin, argc: usize) 
     }
 }
 
+/// Builtins that return an Optional (`O _`) and participate in the
+/// auto-unwrap (`!` / `!!`) protocol when called via the tree bridge.
+pub(crate) fn tree_bridge_returns_optional(b: crate::builtins::Builtin) -> bool {
+    use crate::builtins::Builtin;
+    matches!(b, Builtin::Idxof)
+}
+
 /// Builtins that return a Result (`R _ t`) and therefore participate in
 /// the auto-unwrap (`!`) protocol when called via the tree bridge.
 pub(crate) fn tree_bridge_returns_result(b: crate::builtins::Builtin) -> bool {
@@ -2135,13 +2142,21 @@ impl RegCompiler {
         self.current_all_regs_numeric = false;
 
         if unwrap.is_any() {
-            // Result-returning builtins only; verify will have rejected `!` /
-            // `!!` on a non-Result builtin before reaching here.
-            debug_assert!(
-                tree_bridge_returns_result(builtin),
-                "auto-unwrap on a non-Result tree-bridge builtin slipped past verify"
-            );
-            self.emit_result_unwrap(a, unwrap);
+            if tree_bridge_returns_result(builtin) {
+                self.emit_result_unwrap(a, unwrap);
+            } else if tree_bridge_returns_optional(builtin) {
+                self.emit_optional_unwrap(a, unwrap);
+            } else if !matches!(unwrap, UnwrapMode::PipePropagate) {
+                // Non-Result, non-Optional tree-bridge builtin with explicit `!`/`!!`
+                // (can only reach here if `verify` was skipped). Fail closed at runtime
+                // rather than silently succeeding or crashing with a debug_assert.
+                let msg_k = self.current.add_const(Value::Text(Arc::new(format!(
+                    "unwrap used on '{}' which returns neither Result nor Optional",
+                    builtin.name()
+                ))));
+                self.emit_abx(OP_LOADK, a, msg_k);
+                self.emit_abc(OP_PANIC_UNWRAP, a, a, 0);
+            }
             self.next_reg = a + 1;
         }
 
@@ -11199,6 +11214,20 @@ impl<'a> VM<'a> {
                             if (func_idx as usize) >= self.program.chunks.len() {
                                 vm_err!(VmError::Type("dynamic call: function index out of range"));
                             }
+                            let expected_params =
+                                self.program.chunks[func_idx as usize].param_count as usize;
+                            if total_args != expected_params {
+                                vm_err!(VmError::Arity {
+                                    name: self
+                                        .program
+                                        .func_names
+                                        .get(func_idx as usize)
+                                        .cloned()
+                                        .unwrap_or_else(|| format!("fn#{func_idx}")),
+                                    expected: expected_params,
+                                    got: total_args,
+                                });
+                            }
                             // SAFETY: frames is non-empty while execute() is running.
                             unsafe { self.frames.last_mut().unwrap_unchecked() }.ip = ip;
 
@@ -12559,14 +12588,16 @@ impl<'a> VM<'a> {
                     }
                     #[cfg(feature = "http")]
                     let result = {
-                        match minreq::get(&url_str).send() {
+                        match crate::caps::send_http_checked(&self.caps, &url_str, |u, _| {
+                            minreq::get(u)
+                        }) {
                             Ok(resp) => match resp.as_str() {
                                 Ok(body) => NanVal::heap_ok(NanVal::heap_string(body.to_string())),
                                 Err(e) => NanVal::heap_err(NanVal::heap_string(format!(
                                     "response is not valid UTF-8: {e}"
                                 ))),
                             },
-                            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())),
+                            Err(e) => NanVal::heap_err(NanVal::heap_string(e)),
                         }
                     };
                     #[cfg(not(feature = "http"))]
@@ -12602,14 +12633,24 @@ impl<'a> VM<'a> {
                     }
                     #[cfg(feature = "http")]
                     let result = {
-                        match minreq::post(&url_str).with_body(body_str.as_str()).send() {
+                        match crate::caps::send_http_checked(
+                            &self.caps,
+                            &url_str,
+                            |u, force_get| {
+                                if force_get {
+                                    minreq::get(u)
+                                } else {
+                                    minreq::post(u).with_body(body_str.as_str())
+                                }
+                            },
+                        ) {
                             Ok(resp) => match resp.as_str() {
                                 Ok(b) => NanVal::heap_ok(NanVal::heap_string(b.to_string())),
                                 Err(e) => NanVal::heap_err(NanVal::heap_string(format!(
                                     "response is not valid UTF-8: {e}"
                                 ))),
                             },
-                            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())),
+                            Err(e) => NanVal::heap_err(NanVal::heap_string(e)),
                         }
                     };
                     #[cfg(not(feature = "http"))]
@@ -12640,7 +12681,7 @@ impl<'a> VM<'a> {
                             reg_set!(a, NanVal::heap_err(NanVal::heap_string(msg)));
                             continue;
                         }
-                        let mut req = minreq::get(url.as_str());
+                        let mut headers: Vec<(String, String)> = Vec::new();
                         if vc.is_heap()
                             && let HeapObj::Map(m) = unsafe { vc.as_heap_ref() }
                         {
@@ -12652,18 +12693,24 @@ impl<'a> VM<'a> {
                                             _ => unreachable!(),
                                         }
                                     };
-                                    req = req.with_header(k.to_display_string().as_str(), &vs);
+                                    headers.push((k.to_display_string(), vs));
                                 }
                             }
                         }
-                        match req.send() {
+                        match crate::caps::send_http_checked(&self.caps, url.as_str(), |u, _| {
+                            let mut req = minreq::get(u);
+                            for (k, v) in &headers {
+                                req = req.with_header(k.as_str(), v.as_str());
+                            }
+                            req
+                        }) {
                             Ok(resp) => match resp.as_str() {
                                 Ok(body) => NanVal::heap_ok(NanVal::heap_string(body.to_string())),
                                 Err(e) => NanVal::heap_err(NanVal::heap_string(format!(
                                     "response is not valid UTF-8: {e}"
                                 ))),
                             },
-                            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())),
+                            Err(e) => NanVal::heap_err(NanVal::heap_string(e)),
                         }
                     };
                     #[cfg(not(feature = "http"))]
@@ -12746,7 +12793,7 @@ impl<'a> VM<'a> {
                                 _ => unreachable!(),
                             }
                         };
-                        let mut req = minreq::post(url.as_str()).with_body(body_str.as_str());
+                        let mut headers: Vec<(String, String)> = Vec::new();
                         if vd.is_heap()
                             && let HeapObj::Map(m) = unsafe { vd.as_heap_ref() }
                         {
@@ -12758,18 +12805,32 @@ impl<'a> VM<'a> {
                                             _ => unreachable!(),
                                         }
                                     };
-                                    req = req.with_header(k.to_display_string().as_str(), &vs);
+                                    headers.push((k.to_display_string(), vs));
                                 }
                             }
                         }
-                        match req.send() {
+                        match crate::caps::send_http_checked(
+                            &self.caps,
+                            url.as_str(),
+                            |u, force_get| {
+                                let mut req = if force_get {
+                                    minreq::get(u)
+                                } else {
+                                    minreq::post(u).with_body(body_str.as_str())
+                                };
+                                for (k, v) in &headers {
+                                    req = req.with_header(k.as_str(), v.as_str());
+                                }
+                                req
+                            },
+                        ) {
                             Ok(resp) => match resp.as_str() {
                                 Ok(b) => NanVal::heap_ok(NanVal::heap_string(b.to_string())),
                                 Err(e) => NanVal::heap_err(NanVal::heap_string(format!(
                                     "response is not valid UTF-8: {e}"
                                 ))),
                             },
-                            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())),
+                            Err(e) => NanVal::heap_err(NanVal::heap_string(e)),
                         }
                     };
                     #[cfg(not(feature = "http"))]
@@ -17140,6 +17201,9 @@ pub(crate) extern "C" fn jit_env(a: u64) -> u64 {
             _ => unreachable!(),
         }
     };
+    if let Err(msg) = crate::caps::active_caps().check_env(key.as_str()) {
+        return NanVal::heap_err(NanVal::heap_string(msg)).0;
+    }
     match std::env::var(key.as_str()) {
         Ok(val) => NanVal::heap_ok(NanVal::heap_string(val)).0,
         Err(_) => NanVal::heap_err(NanVal::heap_string(format!("env var '{}' not set", key))).0,
@@ -17161,7 +17225,8 @@ pub(crate) extern "C" fn jit_get(a: u64) -> u64 {
                 _ => unreachable!(),
             }
         };
-        match minreq::get(url.as_str()).send() {
+        let caps = crate::caps::active_caps();
+        match crate::caps::send_http_checked(&caps, url.as_str(), |u, _| minreq::get(u)) {
             Ok(resp) => match resp.as_str() {
                 Ok(body) => NanVal::heap_ok(NanVal::heap_string(body.to_string())).0,
                 Err(e) => {
@@ -17171,7 +17236,7 @@ pub(crate) extern "C" fn jit_get(a: u64) -> u64 {
                     .0
                 }
             },
-            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())).0,
+            Err(e) => NanVal::heap_err(NanVal::heap_string(e)).0,
         }
     }
     #[cfg(not(feature = "http"))]
@@ -20176,6 +20241,10 @@ pub(crate) extern "C" fn jit_rdjl(a: u64, span_bits: u64) -> u64 {
             _ => unreachable!(),
         }
     };
+    if let Err(msg) = crate::caps::active_caps().check_read(&path) {
+        jit_set_runtime_error_with_span(VmError::Runtime(msg), span_bits);
+        return TAG_NIL;
+    }
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             let mut items: Vec<NanVal> = Vec::new();
@@ -21196,6 +21265,9 @@ pub(crate) extern "C" fn jit_rd(v: u64, span_bits: u64) -> u64 {
             _ => unreachable!(),
         }
     };
+    if let Err(msg) = crate::caps::active_caps().check_read(&path) {
+        return NanVal::heap_err(NanVal::heap_string(msg)).0;
+    }
     // rd always returns raw text — no extension-based auto-parse.
     match std::fs::read_to_string(&path) {
         Ok(content) => NanVal::heap_ok(NanVal::heap_string(content)).0,
@@ -21217,6 +21289,9 @@ pub(crate) extern "C" fn jit_rdl(v: u64, span_bits: u64) -> u64 {
             _ => unreachable!(),
         }
     };
+    if let Err(msg) = crate::caps::active_caps().check_read(&path) {
+        return NanVal::heap_err(NanVal::heap_string(msg)).0;
+    }
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             let lines: Vec<NanVal> = content
@@ -21254,6 +21329,9 @@ pub(crate) extern "C" fn jit_wr(path_v: u64, content_v: u64, span_bits: u64) -> 
             _ => unreachable!(),
         }
     };
+    if let Err(msg) = crate::caps::active_caps().check_write(&path) {
+        return NanVal::heap_err(NanVal::heap_string(msg)).0;
+    }
     match std::fs::write(&path, &content) {
         Ok(()) => NanVal::heap_ok(NanVal::heap_string(path)).0,
         Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())).0,
@@ -21306,6 +21384,9 @@ pub(crate) extern "C" fn jit_wrl(path_v: u64, list_v: u64, span_bits: u64) -> u6
         buf.push_str(&s);
         buf.push('\n');
     }
+    if let Err(msg) = crate::caps::active_caps().check_write(&path) {
+        return NanVal::heap_err(NanVal::heap_string(msg)).0;
+    }
     match std::fs::write(&path, &buf) {
         Ok(()) => NanVal::heap_ok(NanVal::heap_string(path)).0,
         Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())).0,
@@ -21336,7 +21417,14 @@ pub(crate) extern "C" fn jit_post(url_v: u64, body_v: u64) -> u64 {
                 _ => unreachable!(),
             }
         };
-        match minreq::post(url.as_str()).with_body(body.as_str()).send() {
+        let caps = crate::caps::active_caps();
+        match crate::caps::send_http_checked(&caps, url.as_str(), |u, force_get| {
+            if force_get {
+                minreq::get(u)
+            } else {
+                minreq::post(u).with_body(body.as_str())
+            }
+        }) {
             Ok(resp) => match resp.as_str() {
                 Ok(b) => NanVal::heap_ok(NanVal::heap_string(b.to_string())).0,
                 Err(e) => {
@@ -21346,7 +21434,7 @@ pub(crate) extern "C" fn jit_post(url_v: u64, body_v: u64) -> u64 {
                     .0
                 }
             },
-            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())).0,
+            Err(e) => NanVal::heap_err(NanVal::heap_string(e)).0,
         }
     }
     #[cfg(not(feature = "http"))]
@@ -21371,7 +21459,7 @@ pub(crate) extern "C" fn jit_geth(url_v: u64, headers_v: u64) -> u64 {
             }
         };
         let hv = NanVal(headers_v);
-        let mut req = minreq::get(url.as_str());
+        let mut headers: Vec<(String, String)> = Vec::new();
         if hv.is_heap()
             && let HeapObj::Map(m) = unsafe { hv.as_heap_ref() }
         {
@@ -21383,11 +21471,18 @@ pub(crate) extern "C" fn jit_geth(url_v: u64, headers_v: u64) -> u64 {
                             _ => unreachable!(),
                         }
                     };
-                    req = req.with_header(k.to_display_string().as_str(), &vs);
+                    headers.push((k.to_display_string(), vs));
                 }
             }
         }
-        match req.send() {
+        let caps = crate::caps::active_caps();
+        match crate::caps::send_http_checked(&caps, url.as_str(), |u, _| {
+            let mut req = minreq::get(u);
+            for (k, v) in &headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        }) {
             Ok(resp) => match resp.as_str() {
                 Ok(body) => NanVal::heap_ok(NanVal::heap_string(body.to_string())).0,
                 Err(e) => {
@@ -21397,7 +21492,7 @@ pub(crate) extern "C" fn jit_geth(url_v: u64, headers_v: u64) -> u64 {
                     .0
                 }
             },
-            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())).0,
+            Err(e) => NanVal::heap_err(NanVal::heap_string(e)).0,
         }
     }
     #[cfg(not(feature = "http"))]
@@ -21429,7 +21524,7 @@ pub(crate) extern "C" fn jit_posth(url_v: u64, body_v: u64, headers_v: u64) -> u
             }
         };
         let hv = NanVal(headers_v);
-        let mut req = minreq::post(url.as_str()).with_body(body_str.as_str());
+        let mut headers: Vec<(String, String)> = Vec::new();
         if hv.is_heap()
             && let HeapObj::Map(m) = unsafe { hv.as_heap_ref() }
         {
@@ -21441,11 +21536,22 @@ pub(crate) extern "C" fn jit_posth(url_v: u64, body_v: u64, headers_v: u64) -> u
                             _ => unreachable!(),
                         }
                     };
-                    req = req.with_header(k.to_display_string().as_str(), &vs);
+                    headers.push((k.to_display_string(), vs));
                 }
             }
         }
-        match req.send() {
+        let caps = crate::caps::active_caps();
+        match crate::caps::send_http_checked(&caps, url.as_str(), |u, force_get| {
+            let mut req = if force_get {
+                minreq::get(u)
+            } else {
+                minreq::post(u).with_body(body_str.as_str())
+            };
+            for (k, v) in &headers {
+                req = req.with_header(k.as_str(), v.as_str());
+            }
+            req
+        }) {
             Ok(resp) => match resp.as_str() {
                 Ok(b) => NanVal::heap_ok(NanVal::heap_string(b.to_string())).0,
                 Err(e) => {
@@ -21455,7 +21561,7 @@ pub(crate) extern "C" fn jit_posth(url_v: u64, body_v: u64, headers_v: u64) -> u
                     .0
                 }
             },
-            Err(e) => NanVal::heap_err(NanVal::heap_string(e.to_string())).0,
+            Err(e) => NanVal::heap_err(NanVal::heap_string(e)).0,
         }
     }
     #[cfg(not(feature = "http"))]
