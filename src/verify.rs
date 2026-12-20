@@ -6640,6 +6640,8 @@ impl VerifyContext {
                     .collect();
 
                 let call_ty = if args.is_empty()
+                    && !unwrap.is_any()
+                    && is_builtin(callee)
                     && let Some(local_ty) = scope_lookup(scope, callee)
                     && !matches!(local_ty, Ty::Fn(_, _))
                 {
