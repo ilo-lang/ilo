@@ -27,6 +27,10 @@ use crate::receipt;
 use crate::sig_wire::DualRenderFormat;
 
 pub const DEFAULT_BLOCKS_DIR: &str = ".ilo-blocks";
+/// Built-in data-processing blocks scan multi-thousand-line logs/CSVs/JSONLs;
+/// 2M VM steps processes ~50,000 lines in tens of milliseconds while still
+/// aborting infinite loops fail-closed (`ILO-R018`).
+pub const DEFAULT_BLOCK_MAX_STEPS: u64 = 2_000_000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BlockCaps {
@@ -199,7 +203,7 @@ summarize-tests raw:t>t
   passed=0
   failed=0
   fails=[]
-  @ln lines{s=trm ln;has s "... ok"{passed=+passed 1};has s " PASSED"{passed=+passed 1};is-f=?h (has s "... FAILED") true (has s " FAILED");is-f{failed=+failed 1;<len fails 15{fails=+=fails s}}}
+  @ln lines{s=trm ln;!(has s "test result:"){has s "... ok"{passed=+passed 1};has s " PASSED"{passed=+passed 1};is-f=?h (has s "... FAILED") true (has s " FAILED");is-f{failed=+failed 1;<len fails 15{fails=+=fails s}}}}
   summary=fmt "passed={} failed={}" passed failed
   =len fails 0 summary
   fmt "{}\n{}" summary (cat fails "\n")
@@ -534,7 +538,7 @@ pub fn list_blocks(blocks_dir: &Path) -> Vec<BlockMeta> {
             blake3_hash: hash,
             created_utc: "builtin".to_string(),
             caps: BlockCaps::default(),
-            max_steps: DEFAULT_MAX_STEPS,
+            max_steps: DEFAULT_BLOCK_MAX_STEPS,
             tests_passed: 1,
             strict: true,
             builtin: true,
@@ -623,7 +627,7 @@ pub fn run_block(
             rw_dir: rw_dir.map(String::from),
             ..BlockCaps::default()
         };
-        (path, caps, DEFAULT_MAX_STEPS, true, hash, Some(scratch))
+        (path, caps, DEFAULT_BLOCK_MAX_STEPS, true, hash, Some(scratch))
     } else {
         return serde_json::json!({
             "ok": false,
