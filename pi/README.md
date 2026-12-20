@@ -1,4 +1,4 @@
-# pi-ilo-lang
+# @danieljohnmorris/pi-ilo-lang
 
 A Pi extension for the [ilo programming language](https://github.com/ilo-lang/ilo).
 
@@ -7,10 +7,10 @@ Gives the pi coding agent two tools and the ilo skill so it can write ilo code a
 ## Install
 
 ```bash
-pi install npm:pi-ilo-lang
+pi install npm:@danieljohnmorris/pi-ilo-lang
 ```
 
-The extension calls the `ilo` binary on `PATH`. Install it first with the [project install script](https://github.com/ilo-lang/ilo#install) or via `npm i -g ilo-lang`.
+The extension calls the `ilo` binary on `PATH`. Install it first with the [project install script](https://github.com/ilo-lang/ilo#install) or via `npm i -g @danieljohnmorris/ilo-lang`.
 
 ## Tools
 

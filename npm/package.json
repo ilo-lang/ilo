@@ -1,8 +1,11 @@
 {
-  "name": "ilo-lang",
-  "version": "26.9.0",
+  "name": "@danieljohnmorris/ilo-lang",
+  "version": "26.10.0",
   "description": "ilo - the token-minimal programming language AI agents write",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/ilo-lang/ilo"

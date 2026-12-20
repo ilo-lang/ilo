@@ -18,11 +18,20 @@ const wasi = new WASI({
   },
 });
 
+const iloHttpStub = {
+  ilo_http_get: () => 0,
+  ilo_http_post: () => 0,
+  ilo_http_response_status: () => 0,
+  ilo_http_response_body_len: () => 0,
+  ilo_http_response_body_read: () => 0,
+  ilo_http_response_free: () => {},
+};
+
 const wasmBuffer = await readFile(wasmPath);
-const { instance } = await WebAssembly.instantiate(
-  wasmBuffer,
-  wasi.getImportObject()
-);
+const { instance } = await WebAssembly.instantiate(wasmBuffer, {
+  ...wasi.getImportObject(),
+  ilo_http: iloHttpStub,
+});
 
 try {
   wasi.start(instance);

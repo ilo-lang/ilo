@@ -4,7 +4,7 @@
 
 > Experimental pre 1.0 language, expect breaking changes. See [STABILITY.md](./STABILITY.md) for what's stable vs in-flight. Open-sourced February 2026.
 
-[![CI](https://github.com/ilo-lang/ilo/actions/workflows/rust.yml/badge.svg)](https://github.com/ilo-lang/ilo/actions/workflows/rust.yml)  [![codecov](https://codecov.io/gh/ilo-lang/ilo/graph/badge.svg?token=4W1SWFLXNW)](https://codecov.io/gh/ilo-lang/ilo)  [![crates.io](https://img.shields.io/crates/v/ilo)](https://crates.io/crates/ilo)  [![npm](https://img.shields.io/npm/v/ilo-lang)](https://www.npmjs.com/package/ilo-lang)  [![pi](https://img.shields.io/npm/v/pi-ilo-lang?label=pi)](https://www.npmjs.com/package/pi-ilo-lang)  [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-orange)](https://github.com/ilo-lang/ilo#agent-specific-install)  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/ilo-lang/ilo/actions/workflows/rust.yml/badge.svg)](https://github.com/ilo-lang/ilo/actions/workflows/rust.yml)  [![codecov](https://codecov.io/gh/ilo-lang/ilo/graph/badge.svg?token=4W1SWFLXNW)](https://codecov.io/gh/ilo-lang/ilo)  [![crates.io](https://img.shields.io/crates/v/ilo)](https://crates.io/crates/ilo)  [![npm](https://img.shields.io/npm/v/@danieljohnmorris/ilo-lang)](https://www.npmjs.com/package/@danieljohnmorris/ilo-lang)  [![pi](https://img.shields.io/npm/v/@danieljohnmorris/pi-ilo-lang?label=pi)](https://www.npmjs.com/package/@danieljohnmorris/pi-ilo-lang)  [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-orange)](https://github.com/ilo-lang/ilo#agent-specific-install)  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ```
 Python                                    ilo
@@ -55,10 +55,10 @@ Same checksum verification as the Unix installer. Source: [`scripts/install/inst
 <summary>npm (any platform with Node 20+)</summary>
 
 ```bash
-npm i -g ilo-lang
+npm i -g @danieljohnmorris/ilo-lang
 
 # or run without installing
-npx ilo-lang 'dbl x:n>n;*x 2' 5
+npx @danieljohnmorris/ilo-lang 'dbl x:n>n;*x 2' 5
 ```
 
 > WASM mode: interpreter only. HTTP builtins (`get`, `$`, `post`) require the native binary.

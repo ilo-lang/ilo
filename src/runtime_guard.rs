@@ -79,6 +79,10 @@ pub fn install(max_runtime: Duration, max_output_bytes: u64, mode: AbortMode) {
     );
     ABORTED.store(false, Ordering::Relaxed);
 
+    // WASI preview1 is single-threaded; spawning a watchdog thread panics with
+    // Unsupported (`ENOSYS`). Skip the background wall-clock thread on wasm32
+    // (synchronous `--max-steps` still enforces bounded execution).
+    #[cfg(not(target_arch = "wasm32"))]
     if ms > 0 {
         std::thread::Builder::new()
             .name("ilo-runtime-watchdog".to_string())
@@ -107,6 +111,8 @@ pub fn install(max_runtime: Duration, max_output_bytes: u64, mode: AbortMode) {
             })
             .expect("spawn watchdog thread");
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = ms;
 }
 
 /// Configure the output formatting mode used if [`abort_with`] fires.
