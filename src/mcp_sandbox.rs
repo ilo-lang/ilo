@@ -15,13 +15,114 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use sha2::{Digest, Sha256};
+
 use crate::ast;
 use crate::caps::Caps;
 use crate::lexer;
 use crate::parser;
 use crate::receipt;
+use crate::sig_wire::{self, DualRenderFormat, ExecutionFrame, FactEntry, FixPlanEntry};
 
 pub const DEFAULT_MAX_STEPS: u64 = 100_000;
+pub const DEFAULT_MAX_INLINE_TOKENS: usize = 1_500;
+
+/// Estimate token count conservatively for CCR spill gating.
+pub fn estimate_tokens(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    text.len().div_ceil(4).max(text.split_whitespace().count())
+}
+
+/// Resolve `~/.ilo/ccr` (creating with `0700` on Unix) respecting `$HOME`.
+fn ccr_dir() -> Result<PathBuf, String> {
+    let base = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(".ilo").join("ccr");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create CCR dir '{}': {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir)
+}
+
+/// Auto-CCR: when `full_stdout` exceeds `max_inline_tokens`, spill exact
+/// verbatim bytes to `~/.ilo/ccr/<sha256>.out` (`0600`) and return a compact
+/// head/tail/metadata preview alongside the structured CCR pointer object.
+pub fn maybe_spill_ccr(full_stdout: &str, max_inline_tokens: usize) -> (String, Option<Value>) {
+    let est = estimate_tokens(full_stdout);
+    if max_inline_tokens == 0 || est <= max_inline_tokens {
+        return (full_stdout.to_string(), None);
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(full_stdout.as_bytes());
+    let sha256 = hex::encode(hasher.finalize());
+
+    let ccr_path = match ccr_dir() {
+        Ok(dir) => {
+            let p = dir.join(format!("{sha256}.out"));
+            if std::fs::write(&p, full_stdout.as_bytes()).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+                }
+                p
+            } else {
+                return (full_stdout.to_string(), None);
+            }
+        }
+        Err(_) => return (full_stdout.to_string(), None),
+    };
+
+    let all_lines: Vec<&str> = full_stdout.lines().collect();
+    let total_lines = all_lines.len();
+    let head_n = total_lines.min(15);
+    let head: Vec<String> = all_lines[..head_n].iter().map(|s| (*s).to_string()).collect();
+    let tail: Vec<String> = if total_lines > head_n {
+        let start = total_lines.saturating_sub(10).max(head_n);
+        all_lines[start..].iter().map(|s| (*s).to_string()).collect()
+    } else {
+        Vec::new()
+    };
+
+    let path_str = ccr_path.to_string_lossy().into_owned();
+    let mut preview = format!(
+        "[CCR spilled: {} lines, {} bytes (~{} tokens > {} limit) -> {} sha256={}]\n",
+        total_lines,
+        full_stdout.len(),
+        est,
+        max_inline_tokens,
+        path_str,
+        &sha256[..16]
+    );
+    preview.push_str("--- head ---\n");
+    preview.push_str(&head.join("\n"));
+    if !tail.is_empty() {
+        preview.push_str("\n--- tail ---\n");
+        preview.push_str(&tail.join("\n"));
+    }
+
+    let ccr_obj = serde_json::json!({
+        "spilled": true,
+        "path": path_str,
+        "sha256": sha256,
+        "bytes": full_stdout.len(),
+        "lines": total_lines,
+        "estimated_tokens": est,
+        "max_inline_tokens": max_inline_tokens,
+        "head": head,
+        "tail": tail,
+    });
+    (preview, Some(ccr_obj))
+}
 
 /// MCP `tools/list` tool descriptor for `ilo_sandbox_run`.
 pub fn tool_schema() -> Value {
@@ -70,11 +171,31 @@ pub fn tool_schema() -> Value {
                     "default": false,
                     "description": "Allow stdin I/O inside sandbox (default: denied)"
                 },
+                "ro_dir": {
+                    "type": "string",
+                    "description": "Comma-separated read-only directories (canonicalized; writes denied)"
+                },
+                "rw_dir": {
+                    "type": "string",
+                    "description": "Comma-separated read-write directories (canonicalized)"
+                },
                 "max_steps": {
                     "type": "integer",
                     "default": DEFAULT_MAX_STEPS,
                     "minimum": 1,
                     "description": "Deterministic execution step budget (aborts fail-closed with ILO-R018 when exceeded)"
+                },
+                "max_inline_tokens": {
+                    "type": "integer",
+                    "default": DEFAULT_MAX_INLINE_TOKENS,
+                    "minimum": 1,
+                    "description": "Auto-CCR threshold: stdout exceeding this token estimate spills verbatim to ~/.ilo/ccr/<sha256>.out"
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["json", "wire_human", "sdsl"],
+                    "default": "json",
+                    "description": "Output representation: structured json (default), sig-dsl wire_human Markdown projection, or sdsl binary frame + wire_human"
                 },
                 "receipt_path": {
                     "type": "string",
@@ -102,11 +223,15 @@ pub struct SandboxRunPayload {
     pub diagnostics: Vec<Value>,
     pub receipt: Option<Value>,
     pub receipt_path: Option<String>,
+    pub ccr: Option<Value>,
+    pub format: DualRenderFormat,
+    pub wire_human: Option<String>,
+    pub sdsl_base64: Option<String>,
 }
 
 impl SandboxRunPayload {
     pub fn to_json(&self) -> Value {
-        serde_json::json!({
+        let mut obj = serde_json::json!({
             "ok": self.ok,
             "exit_code": self.exit_code,
             "stdout": self.stdout,
@@ -116,12 +241,28 @@ impl SandboxRunPayload {
             "diagnostics": self.diagnostics,
             "receipt": self.receipt,
             "receipt_path": self.receipt_path,
-        })
+        });
+        if let Some(ref ccr) = self.ccr {
+            obj["ccr"] = ccr.clone();
+        }
+        if let Some(ref wh) = self.wire_human {
+            obj["wire_human"] = Value::String(wh.clone());
+        }
+        if let Some(ref sdsl) = self.sdsl_base64 {
+            obj["sdsl_base64"] = Value::String(sdsl.clone());
+        }
+        obj
     }
 
     pub fn to_mcp_tool_result(&self) -> Value {
         let payload = self.to_json();
-        let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+        let text = if self.format == DualRenderFormat::WireHuman
+            && let Some(ref md) = self.wire_human
+        {
+            md.clone()
+        } else {
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+        };
         serde_json::json!({
             "content": [{"type": "text", "text": text}],
             "structuredContent": payload,
@@ -144,7 +285,100 @@ impl SandboxRunPayload {
             })],
             receipt: None,
             receipt_path: None,
+            ccr: None,
+            format: DualRenderFormat::Json,
+            wire_human: None,
+            sdsl_base64: None,
         }
+    }
+
+    fn attach_dual_render(&mut self) {
+        if self.format == DualRenderFormat::Json {
+            return;
+        }
+        let mut active_facts = vec![
+            FactEntry {
+                key: "tests_passed".into(),
+                value: self.tests_passed.to_string(),
+            },
+            FactEntry {
+                key: "engines_verified".into(),
+                value: if self.engines_verified.is_empty() {
+                    "none".into()
+                } else {
+                    self.engines_verified.join(",")
+                },
+            },
+        ];
+        if self.ccr.is_some() {
+            active_facts.push(FactEntry {
+                key: "ccr_spilled".into(),
+                value: "true".into(),
+            });
+        }
+        let fix_plan: Vec<FixPlanEntry> = self
+            .diagnostics
+            .iter()
+            .map(|d| FixPlanEntry {
+                code: d
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ILO-DIAG")
+                    .to_string(),
+                message: d
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                hint: d.get("hint").and_then(|v| v.as_str()).map(String::from),
+            })
+            .collect();
+        let receipt_digest = self
+            .receipt
+            .as_ref()
+            .and_then(|r| r.get("hmac_sha256"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+
+        let frame = ExecutionFrame {
+            schema: sig_wire::SCHEMA_ILO_EXEC_V1.to_string(),
+            ok: self.ok,
+            exit_code: self.exit_code,
+            active_facts,
+            superseded: if self.ccr.is_some() {
+                vec!["raw_stdout_inline".into()]
+            } else {
+                vec![]
+            },
+            observations: self.observations.clone(),
+            fix_plan,
+            ccr: self.ccr.clone(),
+            receipt_digest,
+            stdout_preview: self.stdout.clone(),
+        };
+        self.wire_human = Some(sig_wire::render_wire_human(&frame));
+        if self.format == DualRenderFormat::Sdsl {
+            self.sdsl_base64 = sig_wire::encode_sdsl_base64(&frame).ok();
+        }
+    }
+}
+
+fn parse_dir_flag(args: &Value, key: &str) -> Option<String> {
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::Array(arr)) => {
+            let parts: Vec<&str> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join(","))
+            }
+        }
+        _ => None,
     }
 }
 
@@ -304,6 +538,16 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
     let allow_http = parse_allow_flag(args, "allow_http");
     let allow_net = parse_allow_flag(args, "allow_net");
     let allow_io = parse_allow_flag(args, "allow_io");
+    let ro_dir = parse_dir_flag(args, "ro_dir");
+    let rw_dir = parse_dir_flag(args, "rw_dir");
+    let format = DualRenderFormat::parse(args.get("format").and_then(|v| v.as_str()));
+    let max_inline_tokens: usize = match args.get("max_inline_tokens") {
+        None | Some(Value::Null) => DEFAULT_MAX_INLINE_TOKENS,
+        Some(v) => v
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_MAX_INLINE_TOKENS),
+    };
 
     let max_steps: u64 = match args.get("max_steps") {
         None | Some(Value::Null) => DEFAULT_MAX_STEPS,
@@ -415,6 +659,12 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
     if let Some(ref v) = allow_io {
         sandbox_flags.push(format!("--allow-io={v}"));
     }
+    if let Some(ref v) = ro_dir {
+        sandbox_flags.push(format!("--ro-dir={v}"));
+    }
+    if let Some(ref v) = rw_dir {
+        sandbox_flags.push(format!("--rw-dir={v}"));
+    }
 
     // Phase 1: `ilo check` (static verification + shadow tests, optional --cross-engine).
     let summary_path = scratch_dir.path().join("check_summary.json");
@@ -485,7 +735,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
 
     if !check_out.status.success() {
         cleanup_snapshot(&snapshot_path);
-        return SandboxRunPayload {
+        let mut p = SandboxRunPayload {
             ok: false,
             exit_code: check_out.status.code().unwrap_or(1),
             stdout: stdout_lines.join("\n"),
@@ -495,7 +745,13 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
             diagnostics,
             receipt: None,
             receipt_path: None,
+            ccr: None,
+            format,
+            wire_human: None,
+            sdsl_base64: None,
         };
+        p.attach_dual_render();
+        return p;
     }
 
     // Parse AST to determine whether a 0-arg entry (`main` / script / single 0-arg fn) exists
@@ -581,7 +837,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
 
         if !run_out.status.success() {
             cleanup_snapshot(&snapshot_path);
-            return SandboxRunPayload {
+            let mut p = SandboxRunPayload {
                 ok: false,
                 exit_code: run_out.status.code().unwrap_or(1),
                 stdout: stdout_lines.join("\n"),
@@ -591,13 +847,19 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                 diagnostics,
                 receipt: None,
                 receipt_path: None,
+                ccr: None,
+                format,
+                wire_human: None,
+                sdsl_base64: None,
             };
+            p.attach_dual_render();
+            return p;
         }
     }
 
     // Phase 3: Mint HMAC verification receipt when requested or when an
     // existing valid external key is available.
-    let caps = Caps::from_cli_flags(
+    let caps = Caps::from_cli_flags_with_dirs(
         true,
         allow_http.as_deref(),
         allow_fs.as_deref(),
@@ -607,6 +869,8 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
         None,
         None,
         None,
+        ro_dir.as_deref(),
+        rw_dir.as_deref(),
     );
     let receipt_input = receipt::ReceiptInput {
         source_path: &source_path,
@@ -666,7 +930,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     "code": e.code,
                     "message": e.message,
                 }));
-                return SandboxRunPayload {
+                let mut p = SandboxRunPayload {
                     ok: false,
                     exit_code: 1,
                     stdout: joined_stdout,
@@ -676,7 +940,13 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     diagnostics,
                     receipt: None,
                     receipt_path: None,
+                    ccr: None,
+                    format,
+                    wire_human: None,
+                    sdsl_base64: None,
                 };
+                p.attach_dual_render();
+                return p;
             }
         }
     } else if let Some(ref kp) = key_path {
@@ -699,7 +969,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     "code": e.code,
                     "message": e.message,
                 }));
-                return SandboxRunPayload {
+                let mut p = SandboxRunPayload {
                     ok: false,
                     exit_code: 1,
                     stdout: joined_stdout,
@@ -709,7 +979,13 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     diagnostics,
                     receipt: None,
                     receipt_path: None,
+                    ccr: None,
+                    format,
+                    wire_human: None,
+                    sdsl_base64: None,
                 };
+                p.attach_dual_render();
+                return p;
             }
         }
     } else {
@@ -741,17 +1017,27 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
         (inline, None)
     };
 
-    SandboxRunPayload {
+    // Auto-CCR: spill oversized stdout verbatim to `~/.ilo/ccr/<sha256>.out`
+    // while keeping full `joined_stdout` cryptographically bound in receipt.stdout_sha256.
+    let (inline_stdout, ccr_obj) = maybe_spill_ccr(&joined_stdout, max_inline_tokens);
+
+    let mut payload = SandboxRunPayload {
         ok: true,
         exit_code: 0,
-        stdout: joined_stdout,
+        stdout: inline_stdout,
         observations,
         tests_passed,
         engines_verified,
         diagnostics,
         receipt: signed_receipt,
         receipt_path: out_receipt_path,
-    }
+        ccr: ccr_obj,
+        format,
+        wire_human: None,
+        sdsl_base64: None,
+    };
+    payload.attach_dual_render();
+    payload
 }
 
 #[cfg(test)]

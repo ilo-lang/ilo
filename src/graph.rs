@@ -61,6 +61,20 @@ pub struct CallerInfo {
     pub sig: String,
 }
 
+/// Token-budgeted slice for `ilo_graph_slice` MCP tool: returns target function
+/// source, transitive dep bodies fitting within `max_tokens`, signature-only
+/// edges for all remaining transitive deps (so call edges are never lost), and
+/// referenced type definitions within budget.
+#[derive(Debug, Serialize)]
+pub struct GraphSlice {
+    pub root: String,
+    pub source: String,
+    pub deps: HashMap<String, DepInfo>,
+    pub signature_edges: HashMap<String, String>,
+    pub types: HashMap<String, TypeInfo>,
+    pub budget: BudgetInfo,
+}
+
 /// Budget-aware subgraph.
 #[derive(Debug, Serialize)]
 pub struct BudgetQuery {
@@ -639,6 +653,106 @@ pub fn query_budget(
         budget: BudgetInfo {
             used,
             limit: budget,
+            truncated,
+        },
+    })
+}
+
+/// Query: token-budgeted MCP slice (`ilo_graph_slice`).
+///
+/// Always includes the target function body, greedily includes transitive
+/// dependency bodies and referenced type declarations within `max_tokens` (using
+/// conservative BPE-like token estimation), and ALWAYS emits `signature_edges`
+/// for every transitive dependency (including truncated ones) so agents keep
+/// full call-graph visibility without pulling whole files into context.
+pub fn query_slice(
+    program: &Program,
+    graph: &ProgramGraph,
+    fn_name: &str,
+    max_tokens: usize,
+) -> Option<GraphSlice> {
+    let _node = graph.functions.get(fn_name)?;
+    let decl = find_decl(program, fn_name)?;
+    let source = fmt::format_decl(decl, FmtMode::Dense);
+    let est = |s: &str| s.len().div_ceil(4).max(s.split_whitespace().count());
+    let mut used = est(&source);
+
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(fn_name.to_string());
+
+    if let Some(node) = graph.functions.get(fn_name) {
+        for dep in &node.calls {
+            if visited.insert(dep.clone()) {
+                queue.push_back(dep.clone());
+            }
+        }
+    }
+
+    let mut deps = HashMap::new();
+    let mut signature_edges = HashMap::new();
+    let mut truncated = Vec::new();
+    let mut all_types = BTreeSet::new();
+
+    if let Some(node) = graph.functions.get(fn_name) {
+        for t in &node.types_used {
+            all_types.insert(t.clone());
+        }
+    }
+
+    while let Some(current) = queue.pop_front() {
+        let dep_source = find_decl(program, &current).map(|d| fmt::format_decl(d, FmtMode::Dense));
+        let cost = dep_source.as_ref().map(|s| est(s)).unwrap_or(0);
+
+        if let Some(dep_node) = graph.functions.get(&current) {
+            signature_edges.insert(current.clone(), dep_node.sig.clone());
+            for t in &dep_node.types_used {
+                all_types.insert(t.clone());
+            }
+            for next_dep in &dep_node.calls {
+                if visited.insert(next_dep.clone()) {
+                    queue.push_back(next_dep.clone());
+                }
+            }
+
+            if used + cost <= max_tokens {
+                used += cost;
+                deps.insert(
+                    current.clone(),
+                    DepInfo {
+                        sig: dep_node.sig.clone(),
+                        source: dep_source,
+                    },
+                );
+            } else {
+                truncated.push(current);
+            }
+        }
+    }
+
+    let mut type_infos = HashMap::new();
+    for type_name in &all_types {
+        if let Some(td) = find_decl(program, type_name) {
+            let ts = fmt::format_decl(td, FmtMode::Dense);
+            let cost = est(&ts);
+            if used + cost <= max_tokens {
+                used += cost;
+                type_infos.insert(type_name.clone(), TypeInfo { source: ts });
+            } else {
+                truncated.push(type_name.clone());
+            }
+        }
+    }
+
+    Some(GraphSlice {
+        root: fn_name.to_string(),
+        source,
+        deps,
+        signature_edges,
+        types: type_infos,
+        budget: BudgetInfo {
+            used,
+            limit: max_tokens,
             truncated,
         },
     })

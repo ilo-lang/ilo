@@ -154,6 +154,25 @@ impl Caps {
         Policy::List(items)
     }
 
+    /// Parse a comma-separated list of directories for `--ro-dir` / `--rw-dir`,
+    /// canonicalizing each entry via `normalize_path_for_caps`. Refuses wildcard
+    /// `*` / `all` so directory flags remain strictly directory-scoped.
+    pub fn parse_canonical_dirs(val: &str) -> Policy {
+        let trimmed = val.trim();
+        if trimmed.is_empty() || trimmed == "*" || trimmed.eq_ignore_ascii_case("all") {
+            return Policy::List(vec![]);
+        }
+        let items: Vec<String> = trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*" && !s.eq_ignore_ascii_case("all"))
+            .filter_map(|s| {
+                normalize_path_for_caps(s).map(|p| p.to_string_lossy().into_owned())
+            })
+            .collect();
+        Policy::List(items)
+    }
+
     /// Build a fail-closed capability policy from CLI `--sandbox` and `--allow-*` flags.
     ///
     /// - If `sandbox == false` and NO `--allow-*` flag is passed, returns `Caps::Permissive`
@@ -173,6 +192,36 @@ impl Caps {
         allow_write: Option<&str>,
         allow_run: Option<&str>,
     ) -> std::sync::Arc<Self> {
+        Self::from_cli_flags_with_dirs(
+            sandbox,
+            allow_http,
+            allow_fs,
+            allow_net,
+            allow_io,
+            allow_env,
+            allow_read,
+            allow_write,
+            allow_run,
+            None,
+            None,
+        )
+    }
+
+    /// Extended builder supporting canonicalized directory flags (`--ro-dir`, `--rw-dir`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cli_flags_with_dirs(
+        sandbox: bool,
+        allow_http: Option<&str>,
+        allow_fs: Option<&str>,
+        allow_net: Option<&str>,
+        allow_io: Option<&str>,
+        allow_env: Option<&str>,
+        allow_read: Option<&str>,
+        allow_write: Option<&str>,
+        allow_run: Option<&str>,
+        ro_dir: Option<&str>,
+        rw_dir: Option<&str>,
+    ) -> std::sync::Arc<Self> {
         let any = sandbox
             || allow_http.is_some()
             || allow_fs.is_some()
@@ -181,17 +230,24 @@ impl Caps {
             || allow_env.is_some()
             || allow_read.is_some()
             || allow_write.is_some()
-            || allow_run.is_some();
+            || allow_run.is_some()
+            || ro_dir.is_some()
+            || rw_dir.is_some();
         if !any {
             return std::sync::Arc::new(Caps::Permissive);
         }
         let fs_pol = allow_fs.map(Caps::parse_allow);
+        let ro_pol = ro_dir.map(Caps::parse_canonical_dirs);
+        let rw_pol = rw_dir.map(Caps::parse_canonical_dirs);
         let net = merge_policies(
             allow_net.map(Caps::parse_allow),
             allow_http.map(Caps::parse_allow),
         );
-        let read = merge_policies(fs_pol.clone(), allow_read.map(Caps::parse_allow));
-        let write = merge_policies(fs_pol, allow_write.map(Caps::parse_allow));
+        let read_base = merge_policies(fs_pol.clone(), allow_read.map(Caps::parse_allow));
+        let read_dirs = merge_policies(ro_pol, rw_pol.clone());
+        let read = merge_policies(Some(read_base), Some(read_dirs));
+        let write_base = merge_policies(fs_pol, allow_write.map(Caps::parse_allow));
+        let write = merge_policies(Some(write_base), rw_pol);
         let run = allow_run
             .map(Caps::parse_allow)
             .unwrap_or_else(|| Policy::List(vec![]));

@@ -1766,88 +1766,118 @@ fn mcp_cmd() -> i32 {
         }
 
         let response = match method {
-            "initialize" => serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {
-                        "tools": {}
-                    },
-                    "serverInfo": {
-                        "name": "ilo",
-                        "version": env!("CARGO_PKG_VERSION")
+            "initialize" => {
+                let requested = msg
+                    .get("params")
+                    .and_then(|p| p.get("protocolVersion"))
+                    .and_then(|v| v.as_str());
+                let negotiated = match requested {
+                    Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
+                    _ => "2025-11-25",
+                };
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": negotiated,
+                        "capabilities": {
+                            "tools": {}
+                        },
+                        "serverInfo": {
+                            "name": "ilo",
+                            "version": env!("CARGO_PKG_VERSION")
+                        }
                     }
-                }
-            }),
-            "tools/list" => serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "tools": [
-                        {
-                            "name": "check",
-                            "description": "Verify an ilo program without running it. Returns diagnostics.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "source": {"type": "string", "description": "ilo source code"}
-                                },
-                                "required": ["source"]
-                            }
-                        },
-                        {
-                            "name": "run",
-                            "description": "Run an ilo program and return its output.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "source": {"type": "string", "description": "ilo source code"},
-                                    "func": {"type": "string", "description": "function to call (default: auto-pick)"},
-                                    "args": {"type": "array", "items": {"type": "string"}, "description": "CLI arguments"}
-                                },
-                                "required": ["source"]
-                            }
-                        },
-                        {
-                            "name": "explain",
-                            "description": "Explain an ILO-XXXX error code.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "code": {"type": "string", "description": "Error code (e.g. ILO-T004)"}
-                                },
-                                "required": ["code"]
-                            }
-                        },
-                        {
-                            "name": "fix",
-                            "description": "Apply structured fix plans from diagnostics to source code.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "source": {"type": "string", "description": "ilo source code"},
-                                    "write": {"type": "boolean", "description": "Return fixed source (always true for MCP)"}
-                                },
-                                "required": ["source"]
-                            }
-                        },
-                        {
-                            "name": "skill",
-                            "description": "List or get ilo skill modules.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "action": {"type": "string", "enum": ["list", "get"]},
-                                    "name": {"type": "string", "description": "skill module name (for 'get')"}
-                                },
-                                "required": ["action"]
-                            }
-                        },
-                        ilo::mcp_sandbox::tool_schema()
-                    ]
-                }
-            }),
+                })
+            }
+            "tools/list" => {
+                let mut tools = vec![
+                    serde_json::json!({
+                        "name": "check",
+                        "description": "Verify an ilo program without running it. Returns structured JSON or sig-dsl dual-render diagnostics.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "source": {"type": "string", "description": "ilo source code"},
+                                "strict": {"type": "boolean", "default": false},
+                                "format": {"type": "string", "enum": ["json", "wire_human", "sdsl"], "default": "json"}
+                            },
+                            "required": ["source"]
+                        }
+                    }),
+                    serde_json::json!({
+                        "name": "run",
+                        "description": "Run an ilo program in a fail-closed sandbox and return its output.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "source": {"type": "string", "description": "ilo source code"},
+                                "func": {"type": "string", "description": "function to call (default: auto-pick)"},
+                                "args": {"type": "array", "items": {"type": "string"}, "description": "CLI arguments"}
+                            },
+                            "required": ["source"]
+                        }
+                    }),
+                    serde_json::json!({
+                        "name": "explain",
+                        "description": "Explain an ILO-XXXX error code.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "code": {"type": "string", "description": "Error code (e.g. ILO-T004)"}
+                            },
+                            "required": ["code"]
+                        }
+                    }),
+                    serde_json::json!({
+                        "name": "fix",
+                        "description": "Apply structured fix plans from diagnostics to source code.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "source": {"type": "string", "description": "ilo source code"},
+                                "write": {"type": "boolean", "description": "Return fixed source (always true for MCP)"}
+                            },
+                            "required": ["source"]
+                        }
+                    }),
+                    serde_json::json!({
+                        "name": "skill",
+                        "description": "List or get ilo skill modules.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["list", "get"]},
+                                "name": {"type": "string", "description": "skill module name (for 'get')"}
+                            },
+                            "required": ["action"]
+                        }
+                    }),
+                    ilo::mcp_sandbox::tool_schema(),
+                    serde_json::json!({
+                        "name": "ilo_graph_slice",
+                        "description": "Return a token-budgeted dependency slice for a target function: target body, transitive deps fitting within max_tokens, signature edges for all transitive deps, and referenced type definitions.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string", "description": "Path to .@/.ilo source file (mutually exclusive with code)"},
+                                "code": {"type": "string", "description": "Inline ilo source code (mutually exclusive with path)"},
+                                "target_fn": {"type": "string", "description": "Target function name to slice around"},
+                                "max_tokens": {"type": "integer", "default": 800, "minimum": 1, "description": "Token budget for the returned slice"}
+                            },
+                            "required": ["target_fn"]
+                        }
+                    }),
+                ];
+                tools.extend(ilo::blocks::mcp_tool_schemas());
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": tools
+                    }
+                })
+            }
             "tools/call" => {
                 let params = msg.get("params").cloned().unwrap_or_default();
                 let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -1883,9 +1913,22 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("ilo"));
             ilo::mcp_sandbox::execute_sandbox_run(args, &exe)
         }
+        "ilo_block_save" => {
+            let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("ilo"));
+            ilo::blocks::mcp_handle_save(args, &exe)
+        }
+        "ilo_block_run" => {
+            let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("ilo"));
+            ilo::blocks::mcp_handle_run(args, &exe)
+        }
+        "ilo_block_list" => ilo::blocks::mcp_handle_list(args),
+        "ilo_graph_slice" => mcp_handle_graph_slice(args),
         "check" => {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let strict = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
+            let format = ilo::sig_wire::DualRenderFormat::parse(
+                args.get("format").and_then(|v| v.as_str()),
+            );
             let (diags, _) = if strict {
                 run_check_internal_strict(source)
             } else {
@@ -1893,15 +1936,33 @@ fn mcp_handle_tool(name: &str, args: &serde_json::Value) -> serde_json::Value {
             };
             let clean = diags.is_empty();
             let diag_json: Vec<_> = diags.iter().map(diag_to_json).collect();
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "schemaVersion": 1,
                 "ok": clean,
                 "strict": strict,
                 "diagnostic_count": diag_json.len(),
                 "diagnostics": diag_json,
             });
+            let text = if format != ilo::sig_wire::DualRenderFormat::Json {
+                let frame = ilo::sig_wire::frame_from_check(clean, strict, &diag_json);
+                let wh = ilo::sig_wire::render_wire_human(&frame);
+                payload["wire_human"] = serde_json::Value::String(wh.clone());
+                if format == ilo::sig_wire::DualRenderFormat::Sdsl
+                    && let Ok(b64) = ilo::sig_wire::encode_sdsl_base64(&frame)
+                {
+                    payload["sdsl_base64"] = serde_json::Value::String(b64);
+                }
+                if format == ilo::sig_wire::DualRenderFormat::WireHuman {
+                    wh
+                } else {
+                    payload.to_string()
+                }
+            } else {
+                payload.to_string()
+            };
             serde_json::json!({
-                "content": [{"type": "text", "text": payload.to_string()}],
+                "content": [{"type": "text", "text": text}],
+                "structuredContent": payload,
                 "isError": !clean
             })
         }
@@ -3802,7 +3863,7 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
             if let Some(steps) = cli.global.max_steps {
                 ilo::runtime_guard::set_max_steps(steps);
             }
-            let caps = Caps::from_cli_flags(
+            let caps = Caps::from_cli_flags_with_dirs(
                 c.sandbox,
                 c.allow_http.as_deref(),
                 c.allow_fs.as_deref(),
@@ -3812,6 +3873,8 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
                 c.allow_read.as_deref(),
                 c.allow_write.as_deref(),
                 c.allow_run.as_deref(),
+                c.ro_dir.as_deref(),
+                c.rw_dir.as_deref(),
             );
             check_cmd(
                 &c.source,
@@ -3895,6 +3958,7 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
         Some(cli::Cmd::Receipt(r)) => match r.cmd {
             cli::args::ReceiptCmd::Verify(v) => receipt_verify_cmd(v),
         },
+        Some(cli::Cmd::Block(b)) => block_cmd(b, cli.global.explicit_json(), cli.global.max_steps),
 
         Some(cli::Cmd::Version) => version_cmd(cli.global.explicit_json()),
         Some(cli::Cmd::Add(a)) => std::process::exit(ilo::pkg::cmd_add(&a.package)),
@@ -3983,6 +4047,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
     let mut bare_allow_write: Option<String> = None;
     let mut bare_allow_run: Option<String> = None;
     let mut bare_allow_env: Option<String> = None;
+    let mut bare_ro_dir: Option<String> = None;
+    let mut bare_rw_dir: Option<String> = None;
     let mut bare_max_steps: Option<u64> = None;
     let args = {
         let mut filtered: Vec<String> = Vec::with_capacity(args.len());
@@ -4029,6 +4095,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     ("--allow-write", &mut bare_allow_write),
                     ("--allow-run", &mut bare_allow_run),
                     ("--allow-env", &mut bare_allow_env),
+                    ("--ro-dir", &mut bare_ro_dir),
+                    ("--rw-dir", &mut bare_rw_dir),
                 ] {
                     if let Some(val) = a.strip_prefix(&format!("{flag}=")) {
                         *slot = Some(val.to_string());
@@ -4254,6 +4322,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
                     rest: args[m + 1..].to_vec(),
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4284,6 +4354,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4319,6 +4391,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4349,6 +4423,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4379,6 +4455,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_write: None,
                     allow_run: None,
                     allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4421,6 +4499,8 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         allow_write: bare_allow_write,
         allow_run: bare_allow_run,
         allow_env: bare_allow_env,
+        ro_dir: bare_ro_dir,
+        rw_dir: bare_rw_dir,
         rest,
     };
     dispatch_run(run_args, mode, explicit_json, no_hints, silent)
@@ -5178,6 +5258,250 @@ fn check_cmd(
     0
 }
 
+fn mcp_handle_graph_slice(args: &serde_json::Value) -> serde_json::Value {
+    let target_fn = args
+        .get("target_fn")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if target_fn.is_empty() {
+        let p = serde_json::json!({"ok": false, "error": "missing required 'target_fn'"});
+        return serde_json::json!({
+            "content": [{"type": "text", "text": p.to_string()}],
+            "structuredContent": p,
+            "isError": true,
+        });
+    }
+    let max_tokens = args
+        .get("max_tokens")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(800);
+
+    let source = if let Some(code) = args.get("code").and_then(|v| v.as_str()) {
+        code.to_string()
+    } else if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+        match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                let p = serde_json::json!({"ok": false, "error": format!("cannot read '{path}': {e}")});
+                return serde_json::json!({
+                    "content": [{"type": "text", "text": p.to_string()}],
+                    "structuredContent": p,
+                    "isError": true,
+                });
+            }
+        }
+    } else {
+        let p = serde_json::json!({"ok": false, "error": "either 'path' or 'code' is required"});
+        return serde_json::json!({
+            "content": [{"type": "text", "text": p.to_string()}],
+            "structuredContent": p,
+            "isError": true,
+        });
+    };
+
+    let tokens = match lexer::lex(&source) {
+        Ok(t) => t,
+        Err(e) => {
+            let p = serde_json::json!({"ok": false, "error": format!("lex error: {e:?}")});
+            return serde_json::json!({
+                "content": [{"type": "text", "text": p.to_string()}],
+                "structuredContent": p,
+                "isError": true,
+            });
+        }
+    };
+    let spans: Vec<(lexer::Token, ast::Span)> = tokens
+        .into_iter()
+        .map(|(t, r)| (t, ast::Span { start: r.start, end: r.end }))
+        .collect();
+    let (mut program, parse_errors) = parser::parse(spans);
+    if !parse_errors.is_empty() {
+        let p = serde_json::json!({"ok": false, "error": format!("parse error: {:?}", parse_errors[0])});
+        return serde_json::json!({
+            "content": [{"type": "text", "text": p.to_string()}],
+            "structuredContent": p,
+            "isError": true,
+        });
+    }
+    ast::resolve_aliases(&mut program);
+    ast::desugar_dot_var_index(&mut program);
+
+    let g = ilo::graph::build_graph(&program);
+    match ilo::graph::query_slice(&program, &g, target_fn, max_tokens) {
+        Some(slice) => {
+            let payload = serde_json::json!({
+                "ok": true,
+                "slice": slice,
+            });
+            let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+            serde_json::json!({
+                "content": [{"type": "text", "text": text}],
+                "structuredContent": payload,
+                "isError": false,
+            })
+        }
+        None => {
+            let p = serde_json::json!({"ok": false, "error": format!("function '{target_fn}' not found")});
+            serde_json::json!({
+                "content": [{"type": "text", "text": p.to_string()}],
+                "structuredContent": p,
+                "isError": true,
+            })
+        }
+    }
+}
+
+fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Option<u64>) -> i32 {
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("ilo"));
+    match b.cmd {
+        cli::args::BlockCmd::Save(s) => {
+            let source = match std::fs::read_to_string(&s.file) {
+                Ok(src) => src,
+                Err(e) => {
+                    eprintln!("error: cannot read '{}': {e}", s.file);
+                    return 1;
+                }
+            };
+            let blocks_dir = ilo::blocks::resolve_blocks_dir(
+                s.blocks_dir.as_deref().map(std::path::Path::new),
+            );
+            let caps = ilo::blocks::BlockCaps {
+                allow_fs: s.allow_fs,
+                allow_env: s.allow_env,
+                allow_http: s.allow_http,
+                allow_net: s.allow_net,
+                allow_io: s.allow_io,
+                ro_dir: s.ro_dir,
+                rw_dir: s.rw_dir,
+            };
+            let max_steps = global_max_steps.unwrap_or(ilo::mcp_sandbox::DEFAULT_MAX_STEPS);
+            match ilo::blocks::save_block(
+                &exe,
+                &blocks_dir,
+                &s.name,
+                &s.description,
+                &source,
+                caps,
+                max_steps,
+                !s.no_strict,
+                s.key.as_deref().map(std::path::Path::new),
+            ) {
+                Ok((meta, dir)) => {
+                    if explicit_json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"ok": true, "block": meta, "path": dir.to_string_lossy()})
+                        );
+                    } else {
+                        println!(
+                            "Saved verified block '{}' (blake3={}…, tests={}) -> {}",
+                            meta.name,
+                            &meta.blake3_hash[..16],
+                            meta.tests_passed,
+                            dir.display()
+                        );
+                    }
+                    0
+                }
+                Err(e) => {
+                    if explicit_json {
+                        println!("{}", serde_json::json!({"ok": false, "error": e}));
+                    } else {
+                        eprintln!("error: {e}");
+                    }
+                    1
+                }
+            }
+        }
+        cli::args::BlockCmd::Verify(v) => {
+            let blocks_dir = ilo::blocks::resolve_blocks_dir(
+                v.blocks_dir.as_deref().map(std::path::Path::new),
+            );
+            match ilo::blocks::verify_block(
+                &blocks_dir,
+                &v.name,
+                v.key.as_deref().map(std::path::Path::new),
+            ) {
+                Ok(meta) => {
+                    if explicit_json {
+                        println!("{}", serde_json::json!({"ok": true, "block": meta}));
+                    } else {
+                        println!(
+                            "OK block '{}' verified (blake3={}…)",
+                            meta.name,
+                            &meta.blake3_hash[..16]
+                        );
+                    }
+                    0
+                }
+                Err(e) => {
+                    if explicit_json {
+                        println!("{}", serde_json::json!({"ok": false, "error": e}));
+                    } else {
+                        eprintln!("error: {e}");
+                    }
+                    1
+                }
+            }
+        }
+        cli::args::BlockCmd::List(l) => {
+            let blocks_dir = ilo::blocks::resolve_blocks_dir(
+                l.blocks_dir.as_deref().map(std::path::Path::new),
+            );
+            let blocks = ilo::blocks::list_blocks(&blocks_dir);
+            if explicit_json {
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": true, "count": blocks.len(), "blocks": blocks})
+                );
+            } else {
+                for m in &blocks {
+                    let kind = if m.builtin { "builtin" } else { "saved" };
+                    println!(
+                        "{:<16} {:<8} {}  {}",
+                        m.name,
+                        kind,
+                        &m.blake3_hash[..m.blake3_hash.len().min(12)],
+                        m.description
+                    );
+                }
+            }
+            0
+        }
+        cli::args::BlockCmd::Run(r) => {
+            let blocks_dir = ilo::blocks::resolve_blocks_dir(
+                r.blocks_dir.as_deref().map(std::path::Path::new),
+            );
+            let payload = ilo::blocks::run_block(
+                &exe,
+                &blocks_dir,
+                &r.name,
+                &r.args,
+                r.ro_dir.as_deref(),
+                r.rw_dir.as_deref(),
+                r.key.as_deref().map(std::path::Path::new),
+                None,
+                ilo::sig_wire::DualRenderFormat::Json,
+            );
+            let ok = payload["ok"].as_bool().unwrap_or(false);
+            if explicit_json {
+                println!("{payload}");
+            } else if ok {
+                if let Some(s) = payload.get("stdout").and_then(|v| v.as_str())
+                    && !s.is_empty()
+                {
+                    println!("{s}");
+                }
+            } else if let Some(err) = payload.get("error").and_then(|v| v.as_str()) {
+                eprintln!("error: {err}");
+            }
+            if ok { 0 } else { 1 }
+        }
+    }
+}
+
 fn receipt_verify_cmd(v: cli::args::ReceiptVerifyArgs) -> i32 {
     match ilo::receipt::verify_receipt_file(
         std::path::Path::new(&v.receipt),
@@ -5223,7 +5547,7 @@ fn receipt_verify_cmd(v: cli::args::ReceiptVerifyArgs) -> i32 {
 /// fail-closed `Caps::Sandbox` and restricts effects strictly to the declared
 /// allowlist.
 fn build_caps(r: &cli::RunArgs) -> Arc<Caps> {
-    Caps::from_cli_flags(
+    Caps::from_cli_flags_with_dirs(
         r.sandbox,
         r.allow_http.as_deref(),
         r.allow_fs.as_deref(),
@@ -5233,6 +5557,8 @@ fn build_caps(r: &cli::RunArgs) -> Arc<Caps> {
         r.allow_read.as_deref(),
         r.allow_write.as_deref(),
         r.allow_run.as_deref(),
+        r.ro_dir.as_deref(),
+        r.rw_dir.as_deref(),
     )
 }
 
@@ -12181,6 +12507,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -12216,6 +12544,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -12255,6 +12585,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -12291,6 +12623,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec!["f".to_string(), "1".to_string()],
         };
         // no_hints = false → hints emitted (to stderr, so just verify no panic)
@@ -12325,6 +12659,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec!["f".to_string(), "1".to_string()],
         };
         // no_hints = true → hints suppressed
@@ -12361,6 +12697,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -12397,6 +12735,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec!["f".to_string(), "1".to_string()],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -12935,6 +13275,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec!["f".to_string(), "PATH".to_string()],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -12973,6 +13315,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: Some(String::new()),
+            ro_dir: None,
+            rw_dir: None,
             rest: vec!["f".to_string(), "PATH".to_string()],
         };
         // Exits 1 because the top-level Err value is ilo's non-zero exit convention,
@@ -13009,6 +13353,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: Some("PATH".to_string()),
+            ro_dir: None,
+            rw_dir: None,
             rest: vec!["f".to_string(), "PATH".to_string()],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);

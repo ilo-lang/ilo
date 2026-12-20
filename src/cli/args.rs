@@ -141,6 +141,110 @@ pub enum Cmd {
 
     /// Verify external-key HMAC verification receipts (`ilo receipt verify`).
     Receipt(ReceiptArgs),
+
+    /// Manage content-addressed verified blocks in `.ilo-blocks/` (`save|run|list|verify`).
+    Block(BlockArgs),
+}
+
+// ── Block ─────────────────────────────────────────────────────────────────────
+
+#[derive(Args, Debug)]
+pub struct BlockArgs {
+    #[command(subcommand)]
+    pub cmd: BlockCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BlockCmd {
+    /// Verify, BLAKE3-hash, and save an HMAC-signed reusable block to `.ilo-blocks/<name>/`.
+    Save(BlockSaveArgs),
+    /// Re-verify BLAKE3 + HMAC receipt fail-closed and run a saved or built-in starter block.
+    Run(BlockRunArgs),
+    /// List saved `.ilo-blocks/` blocks plus the 6 built-in starter blocks.
+    List(BlockListArgs),
+    /// Verify a saved block's BLAKE3 hash and external-key HMAC receipt fail-closed.
+    Verify(BlockVerifyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct BlockSaveArgs {
+    /// Block name (lowercase `[a-z0-9-]`).
+    pub name: String,
+    /// Source `.@` file containing the block and shadow tests.
+    pub file: String,
+    /// Short description of the block.
+    #[arg(long, default_value = "")]
+    pub description: String,
+    /// Strict verification (default true; pass --no-strict to relax).
+    #[arg(long = "no-strict")]
+    pub no_strict: bool,
+    /// Read-only directory allowlist (canonicalized).
+    #[arg(long = "ro-dir", value_name = "DIRS")]
+    pub ro_dir: Option<String>,
+    /// Read-write directory allowlist (canonicalized).
+    #[arg(long = "rw-dir", value_name = "DIRS")]
+    pub rw_dir: Option<String>,
+    /// Allow filesystem read/write.
+    #[arg(long = "allow-fs", value_name = "PATHS")]
+    pub allow_fs: Option<String>,
+    /// Allow environment variable reads.
+    #[arg(long = "allow-env", value_name = "VARS")]
+    pub allow_env: Option<String>,
+    /// Allow HTTP access.
+    #[arg(long = "allow-http", value_name = "HOSTS")]
+    pub allow_http: Option<String>,
+    /// Allow network access.
+    #[arg(long = "allow-net", value_name = "HOSTS")]
+    pub allow_net: Option<String>,
+    /// Allow stdin/IO access.
+    #[arg(long = "allow-io", value_name = "TARGETS")]
+    pub allow_io: Option<String>,
+    /// External HMAC key file.
+    #[arg(long = "key", value_name = "KEYFILE")]
+    pub key: Option<String>,
+    /// Override `.ilo-blocks` storage directory.
+    #[arg(long = "blocks-dir", value_name = "DIR")]
+    pub blocks_dir: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct BlockRunArgs {
+    /// Block name (saved or built-in starter block).
+    pub name: String,
+    /// Read-only directory allowlist (canonicalized).
+    #[arg(long = "ro-dir", value_name = "DIRS")]
+    pub ro_dir: Option<String>,
+    /// Read-write directory allowlist (canonicalized).
+    #[arg(long = "rw-dir", value_name = "DIRS")]
+    pub rw_dir: Option<String>,
+    /// External HMAC key file for receipt verification.
+    #[arg(long = "key", value_name = "KEYFILE")]
+    pub key: Option<String>,
+    /// Override `.ilo-blocks` storage directory.
+    #[arg(long = "blocks-dir", value_name = "DIR")]
+    pub blocks_dir: Option<String>,
+    /// Arguments passed to the block's `main` function.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct BlockListArgs {
+    /// Override `.ilo-blocks` storage directory.
+    #[arg(long = "blocks-dir", value_name = "DIR")]
+    pub blocks_dir: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct BlockVerifyArgs {
+    /// Block name to verify.
+    pub name: String,
+    /// External HMAC key file.
+    #[arg(long = "key", value_name = "KEYFILE")]
+    pub key: Option<String>,
+    /// Override `.ilo-blocks` storage directory.
+    #[arg(long = "blocks-dir", value_name = "DIR")]
+    pub blocks_dir: Option<String>,
 }
 
 // ── Receipt ───────────────────────────────────────────────────────────────────
@@ -350,6 +454,16 @@ pub struct RunArgs {
         default_missing_value = "*"
     )]
     pub allow_env: Option<String>,
+
+    /// Allow read-only access strictly inside the given canonicalized directory(ies)
+    /// (comma-separated). Automatically activates fail-closed sandbox mode.
+    #[arg(long = "ro-dir", value_name = "DIRS")]
+    pub ro_dir: Option<String>,
+
+    /// Allow read-write access strictly inside the given canonicalized directory(ies)
+    /// (comma-separated). Automatically activates fail-closed sandbox mode.
+    #[arg(long = "rw-dir", value_name = "DIRS")]
+    pub rw_dir: Option<String>,
 
     /// Remaining positional args: optional function name + call arguments.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -612,6 +726,14 @@ pub struct CheckArgs {
         default_missing_value = "*"
     )]
     pub allow_env: Option<String>,
+
+    /// Allow read-only access strictly inside canonicalized directory(ies).
+    #[arg(long = "ro-dir", value_name = "DIRS")]
+    pub ro_dir: Option<String>,
+
+    /// Allow read-write access strictly inside canonicalized directory(ies).
+    #[arg(long = "rw-dir", value_name = "DIRS")]
+    pub rw_dir: Option<String>,
 
     /// Write an HMAC-signed verification receipt to `<PATH>` when `ilo check`
     /// and all shadow tests pass with exit code 0.
@@ -1278,6 +1400,8 @@ mod tests {
             allow_write: None,
             allow_run: None,
             allow_env: None,
+            ro_dir: None,
+            rw_dir: None,
             rest: vec![],
         };
         assert_eq!(r.effective_engine(), Engine::Default);

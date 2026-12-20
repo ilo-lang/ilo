@@ -3,6 +3,7 @@
 
 pub mod ast;
 pub mod backend;
+pub mod blocks;
 pub mod builtins;
 pub mod caps;
 pub mod cli_parse;
@@ -12,6 +13,7 @@ pub mod diagnostic;
 pub mod doc_test;
 pub mod graph;
 pub mod rng;
+pub mod sig_wire;
 // `interpreter` is soft-deprecated as a user-selectable engine but stays as
 // the internal runtime for HOF callbacks that VM/Cranelift bail to, plus
 // shared runtime primitives (Value, MapKey, RuntimeError, math helpers).
