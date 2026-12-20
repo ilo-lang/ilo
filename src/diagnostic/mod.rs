@@ -96,7 +96,26 @@ impl Diagnostic {
 
     pub fn with_code(mut self, code: &'static str) -> Self {
         self.code = Some(code);
+        // Non-overridable security/soundness diagnostics may never be downgraded
+        // to warning severity.
+        if registry::is_non_overridable(code) {
+            self.severity = Severity::Error;
+        }
         self
+    }
+
+    /// Returns `true` if this diagnostic carries a locked non-overridable code
+    /// (`ILO-R701`, `ILO-R702`, `ILO-R703`, `ILO-CAP-001`) that must never be
+    /// suppressed, waived, or downgraded.
+    pub fn is_non_overridable(&self) -> bool {
+        self.code.is_some_and(registry::is_non_overridable)
+            || registry::contains_non_overridable_code(&self.message)
+    }
+
+    /// Returns `false` for non-overridable diagnostics so no suppression or
+    /// warning-filter path may ever drop them.
+    pub fn can_suppress(&self) -> bool {
+        !self.is_non_overridable()
     }
 
     pub fn with_span(mut self, span: Span, label: impl Into<String>) -> Self {

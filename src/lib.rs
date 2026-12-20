@@ -10,8 +10,10 @@ pub mod cli_parse;
 pub mod codegen;
 pub mod cross_engine;
 pub mod diagnostic;
+pub mod diff_gate;
 pub mod doc_test;
 pub mod graph;
+pub mod interval;
 pub mod rng;
 pub mod sig_wire;
 // `interpreter` is soft-deprecated as a user-selectable engine but stays as

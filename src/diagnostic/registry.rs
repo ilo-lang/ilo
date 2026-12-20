@@ -132,6 +132,7 @@ pub static NAMESPACE_RANGES: &[(char, u16, u16)] = &[
     ('R', 600, 699), // Runtime, canonical
     ('R', 700, 799), // Runtime, receipts & attestation
     ('W', 1, 99),    // Warnings (W001 retired but documented)
+    ('D', 1, 99),    // Diff / structural policy gates (ILO-D001..D003)
     // Reserved namespaces — new codes land here from now on.
     ('N', 200, 299), // Names / resolution
     ('I', 300, 399), // Imports
@@ -163,6 +164,28 @@ pub fn in_documented_range(code: &str) -> bool {
     NAMESPACE_RANGES
         .iter()
         .any(|&(l, lo, hi)| l == letter && n >= lo && n <= hi)
+}
+
+/// Diagnostic codes that enforce security, trust-boundary, capability, or
+/// cross-engine soundness invariants and MUST NEVER be suppressed, waived, or
+/// downgraded by `--no-hints`, `--silent`, warning filters, or any override path.
+pub const NON_OVERRIDABLE_CODES: &[&str] = &[
+    "ILO-R701",
+    "ILO-R702",
+    "ILO-R703",
+    "ILO-CAP-001",
+];
+
+/// Returns `true` if `code` is in [`NON_OVERRIDABLE_CODES`] and may never be
+/// suppressed, waived, or downgraded to a warning.
+pub fn is_non_overridable(code: &str) -> bool {
+    NON_OVERRIDABLE_CODES.contains(&code)
+}
+
+/// Returns `true` if `text` embeds any non-overridable diagnostic code
+/// (for runtime error strings carrying `ILO-CAP-001` or `ILO-R70x`).
+pub fn contains_non_overridable_code(text: &str) -> bool {
+    NON_OVERRIDABLE_CODES.iter().any(|c| text.contains(c))
 }
 
 /// All stable error codes for the ilo language.
@@ -2389,6 +2412,57 @@ promoted to a hard error.
 - Propagate to an `R`-returning caller: `v = call!` or `expr >> next`
 - Supply a fallback default: `v = default-on-err (call ...) fallback`
 - Or return the `R` value from a function whose return type is `R ok err`.
+"#,
+    },
+    // ── Structural Diff Policy Gate (ILO-D001..D003) ─────────────────────────
+    ErrorEntry {
+        code: "ILO-D001",
+        phase: Phase::Verify,
+        short: "contract clause (req/ens) deleted or weakened in diff",
+        long: r#"## ILO-D001: contract clause (req/ens) deleted or weakened in diff
+
+`ilo diff --base <rev>` compared the modified `.@`/`.ilo` AST against the
+trusted base revision and detected that an existing function's `req`
+precondition or `ens` postcondition was deleted or weakened (the new contract
+no longer implies the base contract).
+
+**Fixes:**
+
+- Restore the base `req`/`ens` contract clause, or strengthen it so the new
+  predicate statically implies the base predicate.
+- Never delete or weaken contracts to make failing checks pass.
+"#,
+    },
+    ErrorEntry {
+        code: "ILO-D002",
+        phase: Phase::Verify,
+        short: "shadow test block or test assertion deleted in diff",
+        long: r#"## ILO-D002: shadow test block or test assertion deleted in diff
+
+`ilo diff --base <rev>` detected that a `test` block, shadow test assertion,
+or `-- run:` / `-- out:` / `-- err:` test case present in the trusted base
+revision was deleted without equivalent replacement.
+
+**Fixes:**
+
+- Restore the deleted `test` block or assertion.
+- Add stronger coverage rather than deleting failing tests.
+"#,
+    },
+    ErrorEntry {
+        code: "ILO-D003",
+        phase: Phase::Verify,
+        short: "non-overridable security diagnostic code removed or bypassed",
+        long: r#"## ILO-D003: non-overridable security diagnostic code removed or bypassed
+
+`ilo diff --base <rev>` detected that an entry in `NON_OVERRIDABLE_CODES`
+(`ILO-R701`, `ILO-R702`, `ILO-R703`, `ILO-CAP-001`) or its enforcement check
+was removed, weakened, or bypassed relative to the trusted base revision.
+
+**Fixes:**
+
+- Restore all entries in `NON_OVERRIDABLE_CODES` and keep their fail-closed
+  enforcement intact.
 "#,
     },
 ];

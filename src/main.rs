@@ -3463,11 +3463,21 @@ fn rename_decl_with_alias(decl: ast::Decl, alias: &str) -> ast::Decl {
 }
 
 fn report_diagnostic(d: &Diagnostic, mode: OutputMode) {
+    // Non-overridable security/soundness diagnostics (ILO-R701, ILO-R702,
+    // ILO-R703, ILO-CAP-001) are NEVER suppressed, waived, or downgraded.
+    let mut enforced;
+    let diag = if d.is_non_overridable() && d.severity != ilo::diagnostic::Severity::Error {
+        enforced = d.clone();
+        enforced.severity = ilo::diagnostic::Severity::Error;
+        &enforced
+    } else {
+        d
+    };
     let s = match mode {
-        OutputMode::Ansi => AnsiRenderer { use_color: true }.render(d),
-        OutputMode::Text => AnsiRenderer { use_color: false }.render(d),
+        OutputMode::Ansi => AnsiRenderer { use_color: true }.render(diag),
+        OutputMode::Text => AnsiRenderer { use_color: false }.render(diag),
         // JSON mode: one object per line (NDJSON) so multiple errors are parseable.
-        OutputMode::Json => format!("{}\n", json::render(d)),
+        OutputMode::Json => format!("{}\n", json::render(diag)),
     };
     eprint!("{}", s);
 }
@@ -3882,6 +3892,7 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
                 explicit_json,
                 c.strict,
                 c.show_effects,
+                c.obligations,
                 caps,
                 c.receipt.as_deref(),
                 c.key.as_deref(),
@@ -3959,6 +3970,7 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
             cli::args::ReceiptCmd::Verify(v) => receipt_verify_cmd(v),
         },
         Some(cli::Cmd::Block(b)) => block_cmd(b, cli.global.explicit_json(), cli.global.max_steps),
+        Some(cli::Cmd::Diff(d)) => diff_cmd(d, cli.global.explicit_json()),
 
         Some(cli::Cmd::Version) => version_cmd(cli.global.explicit_json()),
         Some(cli::Cmd::Add(a)) => std::process::exit(ilo::pkg::cmd_add(&a.package)),
@@ -4866,6 +4878,7 @@ fn check_cmd(
     explicit_json: bool,
     strict: bool,
     show_effects: bool,
+    show_obligations: bool,
     caps: Arc<Caps>,
     receipt_out: Option<&str>,
     key_path: Option<&str>,
@@ -4980,8 +4993,13 @@ fn check_cmd(
     // partially-broken ASTs.
     let verify_result = verify::verify_with_effects_strict(&program, show_effects, strict);
     for w in &verify_result.warnings {
-        report_diagnostic(&enrich(Diagnostic::from(w)), mode);
-        had_warnings = true;
+        let diag = enrich(Diagnostic::from(w));
+        if diag.is_non_overridable() {
+            had_errors = true;
+        } else {
+            had_warnings = true;
+        }
+        report_diagnostic(&diag, mode);
     }
     if !verify_result.errors.is_empty() {
         for e in &verify_result.errors {
@@ -5199,11 +5217,43 @@ fn check_cmd(
             },
             "test_transcript": test_transcript,
             "observations": check_observations,
+            "obligations": verify_result.obligations,
         });
         let _ = std::fs::write(
             summary_path,
             serde_json::to_string(&summary_json).unwrap_or_default(),
         );
+    }
+
+    if show_obligations {
+        if explicit_json || matches!(mode, OutputMode::Json) {
+            let env = serde_json::json!({
+                "schemaVersion": 1,
+                "kind": "contract_obligations",
+                "obligations": verify_result.obligations,
+            });
+            println!("{env}");
+        } else {
+            println!("Contract obligations ({}):", verify_result.obligations.len());
+            for ob in &verify_result.obligations {
+                let tgt = ob
+                    .target
+                    .as_deref()
+                    .map(|t| format!(" -> {t}"))
+                    .unwrap_or_default();
+                println!(
+                    "  [{}] line {} {}{} ({}): {} ({})",
+                    ob.status, ob.line, ob.function, tgt, ob.kind, ob.expr, ob.reason
+                );
+            }
+        }
+    } else if explicit_json && !verify_result.obligations.is_empty() && summary_out.is_none() {
+        let env = serde_json::json!({
+            "schemaVersion": 1,
+            "kind": "contract_obligations",
+            "obligations": verify_result.obligations,
+        });
+        println!("{env}");
     }
 
     if had_errors || (strict && had_warnings) {
@@ -5502,6 +5552,35 @@ fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Opt
     }
 }
 
+fn diff_cmd(d: cli::args::DiffArgs, as_json: bool) -> i32 {
+    let opts = ilo::diff_gate::DiffGateOptions {
+        repo: std::path::Path::new(&d.repo),
+        base_ref: &d.base,
+        head_ref: d.head.as_deref(),
+        staged: d.staged,
+        allow_policy_change: d.allow_policy_change,
+        invariants_path: &d.invariants_path,
+    };
+    let report = ilo::diff_gate::evaluate_diff_gate(&opts);
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string(&report).expect("DiffGateReport serialization infallible")
+        );
+    } else if report.ok {
+        println!(
+            "diff gate OK ({} changed path(s), {} triggered invariant(s))",
+            report.changed_paths.len(),
+            report.triggered_invariants.len()
+        );
+    } else {
+        for v in &report.violations {
+            eprintln!("error[{}]: {}", v.code, v.message);
+        }
+    }
+    if report.ok { 0 } else { 1 }
+}
+
 fn receipt_verify_cmd(v: cli::args::ReceiptVerifyArgs) -> i32 {
     match ilo::receipt::verify_receipt_file(
         std::path::Path::new(&v.receipt),
@@ -5767,8 +5846,13 @@ fn dispatch_run(
     if !ast_dump_mode {
         let verify_result = verify::verify_with_effects_strict(&program, false, r.strict);
         for w in &verify_result.warnings {
-            report_diagnostic(&Diagnostic::from(w).with_source(source.clone()), mode);
-            had_warnings = true;
+            let diag = Diagnostic::from(w).with_source(source.clone());
+            if diag.is_non_overridable() {
+                had_errors = true;
+            } else {
+                had_warnings = true;
+            }
+            report_diagnostic(&diag, mode);
         }
         if !verify_result.errors.is_empty() {
             for e in &verify_result.errors {

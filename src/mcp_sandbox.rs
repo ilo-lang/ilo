@@ -218,6 +218,7 @@ pub struct SandboxRunPayload {
     pub exit_code: i32,
     pub stdout: String,
     pub observations: Vec<Value>,
+    pub obligations: Vec<Value>,
     pub tests_passed: usize,
     pub engines_verified: Vec<String>,
     pub diagnostics: Vec<Value>,
@@ -236,6 +237,7 @@ impl SandboxRunPayload {
             "exit_code": self.exit_code,
             "stdout": self.stdout,
             "observations": self.observations,
+            "obligations": self.obligations,
             "tests_passed": self.tests_passed,
             "engines_verified": self.engines_verified,
             "diagnostics": self.diagnostics,
@@ -276,6 +278,7 @@ impl SandboxRunPayload {
             exit_code: 1,
             stdout: String::new(),
             observations: Vec::new(),
+            obligations: Vec::new(),
             tests_passed: 0,
             engines_verified: Vec::new(),
             diagnostics: vec![serde_json::json!({
@@ -693,6 +696,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
 
     let mut diagnostics = parse_stderr_diagnostics(&String::from_utf8_lossy(&check_out.stderr));
     let mut observations: Vec<Value> = Vec::new();
+    let mut obligations: Vec<Value> = Vec::new();
     let mut stdout_lines: Vec<String> = Vec::new();
     let mut tests_passed: usize = 0;
     let mut engines_verified: Vec<String> = Vec::new();
@@ -714,6 +718,9 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
         if let Some(obs) = summary["observations"].as_array() {
             observations.extend(obs.iter().cloned());
         }
+        if let Some(obls) = summary["obligations"].as_array() {
+            obligations.extend(obls.iter().cloned());
+        }
     }
 
     // Collect any non-observe stdout lines emitted during shadow test execution.
@@ -722,13 +729,21 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed)
-            && v.get("kind").and_then(|k| k.as_str()) == Some("observe")
-        {
-            if !summary_path.exists() {
-                observations.push(v);
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if v.get("kind").and_then(|k| k.as_str()) == Some("observe") {
+                if !summary_path.exists() {
+                    observations.push(v);
+                }
+                continue;
             }
-            continue;
+            if v.get("kind").and_then(|k| k.as_str()) == Some("contract_obligations") {
+                if obligations.is_empty()
+                    && let Some(arr) = v.get("obligations").and_then(|o| o.as_array())
+                {
+                    obligations.extend(arr.iter().cloned());
+                }
+                continue;
+            }
         }
         stdout_lines.push(line.to_string());
     }
@@ -740,6 +755,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
             exit_code: check_out.status.code().unwrap_or(1),
             stdout: stdout_lines.join("\n"),
             observations,
+            obligations,
             tests_passed,
             engines_verified: Vec::new(),
             diagnostics,
@@ -842,6 +858,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                 exit_code: run_out.status.code().unwrap_or(1),
                 stdout: stdout_lines.join("\n"),
                 observations,
+                obligations,
                 tests_passed,
                 engines_verified,
                 diagnostics,
@@ -935,6 +952,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     exit_code: 1,
                     stdout: joined_stdout,
                     observations,
+                    obligations,
                     tests_passed,
                     engines_verified,
                     diagnostics,
@@ -974,6 +992,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
                     exit_code: 1,
                     stdout: joined_stdout,
                     observations,
+                    obligations,
                     tests_passed,
                     engines_verified,
                     diagnostics,
@@ -1026,6 +1045,7 @@ pub fn run_sandbox(args: &Value, ilo_exe: &Path) -> SandboxRunPayload {
         exit_code: 0,
         stdout: inline_stdout,
         observations,
+        obligations,
         tests_passed,
         engines_verified,
         diagnostics,

@@ -144,6 +144,39 @@ pub enum Cmd {
 
     /// Manage content-addressed verified blocks in `.ilo-blocks/` (`save|run|list|verify`).
     Block(BlockArgs),
+
+    /// Structural diff & trusted-base invariant policy gate (`ilo diff --base <rev>`).
+    Diff(DiffArgs),
+}
+
+// ── Diff ──────────────────────────────────────────────────────────────────────
+
+#[derive(Args, Debug)]
+pub struct DiffArgs {
+    /// Trusted base git revision (e.g. `HEAD`, `main`, or commit SHA).
+    /// `engineering/invariants.md` and base ASTs are loaded strictly via `git show <base>:<path>`.
+    #[arg(long, default_value = "HEAD")]
+    pub base: String,
+
+    /// Optional head git revision (omit to inspect working tree against `--base`).
+    #[arg(long)]
+    pub head: Option<String>,
+
+    /// Inspect staged index changes (`git diff --cached`) against `--base`.
+    #[arg(long)]
+    pub staged: bool,
+
+    /// Explicit human override allowing edits to protected policy/invariant files.
+    #[arg(long = "allow-policy-change")]
+    pub allow_policy_change: bool,
+
+    /// Repository root directory (defaults to current working directory).
+    #[arg(long, default_value = ".")]
+    pub repo: String,
+
+    /// Relative path to invariants markdown inside `--base`.
+    #[arg(long = "invariants-path", default_value = "engineering/invariants.md")]
+    pub invariants_path: String,
 }
 
 // ── Block ─────────────────────────────────────────────────────────────────────
@@ -752,9 +785,14 @@ pub struct CheckArgs {
     #[arg(long = "cross-engine")]
     pub cross_engine: bool,
 
+    /// Print structured `req`/`ens` contract obligations (`proved` vs `runtime-checked`).
+    /// Emits `{"schemaVersion":1,"kind":"contract_obligations","obligations":[...]}` in `--json` mode.
+    #[arg(long)]
+    pub obligations: bool,
+
     /// Internal structured JSON summary output path used by `ilo mcp`
     /// (`ilo_sandbox_run`) to collect `tests_passed`, `engines_verified`,
-    /// `test_transcript`, and `observations` without altering `--json` stdout.
+    /// `test_transcript`, `obligations`, and `observations` without altering `--json` stdout.
     #[arg(long = "summary-out", hide = true, value_name = "PATH")]
     pub summary_out: Option<String>,
 }
@@ -776,6 +814,16 @@ pub struct TestArgs {
     /// Extract and execute fenced `ilo` / `@` code blocks from Markdown file(s).
     #[arg(long)]
     pub doc: bool,
+
+    /// Mutation testing / anti-weakening gate: deterministically mutate tested
+    /// function bodies and verify the test suite kills at least `--min-kill-rate`
+    /// of mutants (and detects vacuous tests / constant-literal stubs).
+    #[arg(long)]
+    pub distrust: bool,
+
+    /// Minimum mutant kill rate (0.0..=1.0) required by `--distrust` (default: 0.5).
+    #[arg(long = "min-kill-rate", default_value_t = 0.5)]
+    pub min_kill_rate: f64,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]

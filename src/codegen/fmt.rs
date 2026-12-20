@@ -44,6 +44,332 @@ pub fn format(program: &Program, mode: FmtMode) -> String {
     parts.join(sep)
 }
 
+/// Format a full `Program` for lossless re-parsing (used by `ilo test --distrust`
+/// mutation testing). Unlike `format()`, this preserves `type_params`,
+/// `effect_set`, `effect_sigils`, `req`/`ens` contracts, `Decl::Test` shadow
+/// test blocks, and `Decl::Use` imports, and parenthesizes nested compound
+/// call arguments so re-parsing never shifts operator/arity boundaries.
+pub fn format_for_roundtrip(program: &Program) -> String {
+    let mut parts = Vec::new();
+    for decl in &program.declarations {
+        if matches!(decl, Decl::Error { .. }) {
+            continue;
+        }
+        let mut out = String::new();
+        fmt_decl_roundtrip(&mut out, decl);
+        if !out.is_empty() {
+            parts.push(out);
+        }
+    }
+    parts.join("\n")
+}
+
+fn fmt_decl_roundtrip(out: &mut String, decl: &Decl) {
+    match decl {
+        Decl::Function {
+            name,
+            type_params,
+            params,
+            return_type,
+            effect_set,
+            effect_sigils,
+            precondition,
+            postcondition,
+            body,
+            ..
+        } => {
+            out.push_str(name);
+            if !type_params.is_empty() {
+                out.push('<');
+                for (i, (tp, bound)) in type_params.iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    out.push_str(tp);
+                    if *bound != Bound::Any {
+                        out.push(':');
+                        out.push_str(match bound {
+                            Bound::Any => "Any",
+                            Bound::Comparable => "Comparable",
+                            Bound::Numeric => "Numeric",
+                            Bound::Text => "Text",
+                        });
+                    }
+                }
+                out.push('>');
+            }
+            if !params.is_empty() {
+                out.push(' ');
+                out.push_str(&fmt_params(params));
+            }
+            out.push('>');
+            out.push_str(&fmt_type(return_type));
+            if let Some(es) = effect_set {
+                out.push_str(" ^");
+                out.push_str(&es.join("|"));
+            }
+            for sigil in effect_sigils {
+                out.push(' ');
+                out.push_str(&sigil.to_string());
+            }
+            if let Some(req) = precondition {
+                out.push_str(" req ");
+                out.push_str(&fmt_expr_rt(req));
+            }
+            if let Some(ens) = postcondition {
+                out.push_str(" ens ");
+                out.push_str(&fmt_expr_rt(ens));
+            }
+            if !body.is_empty() {
+                out.push(';');
+                out.push_str(&fmt_body_rt(body));
+            }
+        }
+        Decl::Test {
+            fn_name,
+            assertions,
+            ..
+        } => {
+            out.push_str("test ");
+            out.push_str(fn_name);
+            out.push_str(" { ");
+            let items: Vec<String> = assertions
+                .iter()
+                .map(|a| match a {
+                    TestAssertion::Ok {
+                        fn_name: callee,
+                        args,
+                        expected,
+                        ..
+                    } => {
+                        let mut toks = vec!["ok".to_string(), callee.clone()];
+                        toks.extend(args.iter().map(fmt_literal));
+                        toks.push(fmt_literal(expected));
+                        toks.join(" ")
+                    }
+                    TestAssertion::Err {
+                        fn_name: callee,
+                        args,
+                        expected_err,
+                        ..
+                    } => {
+                        let mut toks = vec!["err".to_string(), callee.clone()];
+                        toks.extend(args.iter().map(fmt_literal));
+                        toks.push(fmt_literal(expected_err));
+                        toks.join(" ")
+                    }
+                })
+                .collect();
+            out.push_str(&items.join("; "));
+            out.push_str(" }");
+        }
+        Decl::Use {
+            path,
+            only,
+            alias,
+            predicate,
+            alt_path,
+            reexport,
+            lazy,
+            ..
+        } => {
+            out.push_str("use ");
+            if let (Some(pred), Some(alt)) = (predicate, alt_path) {
+                let ps = match pred {
+                    UsePredicate::Wasm => "wasm",
+                    UsePredicate::Native => "native",
+                    UsePredicate::Test => "test",
+                };
+                out.push_str(&format!("?{ps} \"{path}\" : \"{alt}\""));
+            } else {
+                if *reexport {
+                    out.push_str("re:");
+                } else if *lazy {
+                    out.push_str("lazy:");
+                } else if let Some(al) = alias {
+                    out.push_str(al);
+                    out.push(':');
+                }
+                out.push_str(&format!("\"{path}\""));
+                if let Some(names) = only {
+                    out.push_str(" [");
+                    out.push_str(&names.join(" "));
+                    out.push(']');
+                }
+            }
+        }
+        other => fmt_decl(out, other, FmtMode::Dense),
+    }
+}
+
+fn fmt_body_rt(stmts: &[Spanned<Stmt>]) -> String {
+    stmts
+        .iter()
+        .map(|s| fmt_stmt_rt(&s.node))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn fmt_stmt_rt(stmt: &Stmt) -> String {
+    match stmt {
+        Stmt::Let { name, value } => format!("{name}={}", fmt_expr_rt(value)),
+        Stmt::Destructure { bindings, value } => {
+            format!("{{{}}}={}", bindings.join(";"), fmt_expr_rt(value))
+        }
+        Stmt::Guard {
+            condition,
+            negated,
+            body,
+            else_body,
+            braceless,
+        } => {
+            let neg = if *negated { "!" } else { "" };
+            if *braceless {
+                let body_s = if body.len() == 1 {
+                    if let Stmt::Expr(e) = &body[0].node {
+                        fmt_expr_rt(e)
+                    } else {
+                        fmt_body_rt(body)
+                    }
+                } else {
+                    fmt_body_rt(body)
+                };
+                format!("{neg}{} {body_s}", fmt_expr_rt(condition))
+            } else {
+                let main = format!("{neg}{}{{ {} }}", fmt_expr_rt(condition), fmt_body_rt(body));
+                match else_body {
+                    Some(eb) => format!("{main}{{ {} }}", fmt_body_rt(eb)),
+                    None => main,
+                }
+            }
+        }
+        Stmt::Match { subject, arms } => {
+            let subj = subject
+                .as_ref()
+                .map(fmt_expr_rt)
+                .unwrap_or_default();
+            let arms_s: Vec<String> = arms
+                .iter()
+                .map(|a| format!("{}:{}", fmt_pattern(&a.pattern), fmt_body_rt(&a.body)))
+                .collect();
+            format!("?{subj}{{{}}}", arms_s.join(";"))
+        }
+        Stmt::ForEach {
+            binding,
+            collection,
+            body,
+        } => format!("@{binding} {}{{ {} }}", fmt_expr_rt(collection), fmt_body_rt(body)),
+        Stmt::ForRange {
+            binding,
+            start,
+            end,
+            step,
+            body,
+        } => {
+            let step_s = step
+                .as_ref()
+                .map(|s| format!(" by {}", fmt_expr_rt(s)))
+                .unwrap_or_default();
+            format!(
+                "@{binding} {}..{}{step_s}{{ {} }}",
+                fmt_expr_rt(start),
+                fmt_expr_rt(end),
+                fmt_body_rt(body)
+            )
+        }
+        Stmt::While { condition, body } => {
+            format!("wh {}{{ {} }}", fmt_expr_rt(condition), fmt_body_rt(body))
+        }
+        Stmt::Return(e) => format!("ret {}", fmt_expr_rt(e)),
+        Stmt::Break(Some(e)) => format!("brk {}", fmt_expr_rt(e)),
+        Stmt::Break(None) => "brk".to_string(),
+        Stmt::Continue => "cnt".to_string(),
+        Stmt::Defer { expr, kind } => {
+            let kw = match kind {
+                DeferKind::Always => "defer",
+                DeferKind::OnError => "errdefer",
+            };
+            format!("{kw} {}", fmt_expr_rt(expr))
+        }
+        Stmt::Expr(e) => fmt_expr_rt(e),
+    }
+}
+
+fn fmt_expr_arg_rt(expr: &Expr) -> String {
+    match expr {
+        Expr::BinOp { .. }
+        | Expr::Call { .. }
+        | Expr::Ternary { .. }
+        | Expr::UnaryOp { .. }
+        | Expr::NilCoalesce { .. }
+        | Expr::With { .. } => format!("({})", fmt_expr_rt(expr)),
+        _ => fmt_expr_rt(expr),
+    }
+}
+
+fn fmt_expr_rt(expr: &Expr) -> String {
+    match expr {
+        Expr::BinOp { op, left, right } => {
+            format!(
+                "{} {} {}",
+                fmt_binop(op),
+                fmt_expr_arg_rt(left),
+                fmt_expr_arg_rt(right)
+            )
+        }
+        Expr::Call {
+            function,
+            args,
+            unwrap,
+        } => {
+            let bang = match unwrap {
+                UnwrapMode::None => "",
+                UnwrapMode::Propagate => "!",
+                UnwrapMode::Panic => "!!",
+                UnwrapMode::PipePropagate => "",
+            };
+            if args.is_empty() {
+                format!("{function}{bang}()")
+            } else {
+                let args_s: Vec<String> = args.iter().map(fmt_expr_arg_rt).collect();
+                format!("{function}{bang} {}", args_s.join(" "))
+            }
+        }
+        Expr::UnaryOp { op, operand } => match op {
+            UnaryOp::Negate => format!("- {}", fmt_expr_arg_rt(operand)),
+            UnaryOp::Not => format!("!{}", fmt_expr_arg_rt(operand)),
+        },
+        Expr::Ok(inner) => format!("~{}", fmt_expr_arg_rt(inner)),
+        Expr::Err(inner) => format!("^{}", fmt_expr_arg_rt(inner)),
+        Expr::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => format!(
+            "?h {} {} {}",
+            fmt_expr_arg_rt(condition),
+            fmt_expr_arg_rt(then_expr),
+            fmt_expr_arg_rt(else_expr)
+        ),
+        Expr::List(items) => {
+            let items_s: Vec<String> = items.iter().map(fmt_expr_rt).collect();
+            format!("[{}]", items_s.join(", "))
+        }
+        Expr::Match { subject, arms } => {
+            let subj = subject
+                .as_deref()
+                .map(fmt_expr_rt)
+                .unwrap_or_default();
+            let arms_s: Vec<String> = arms
+                .iter()
+                .map(|a| format!("{}:{}", fmt_pattern(&a.pattern), fmt_body_rt(&a.body)))
+                .collect();
+            format!("?{subj}{{{}}}", arms_s.join(";"))
+        }
+        other => fmt_expr(other, FmtMode::Expanded),
+    }
+}
+
 // ---- Declarations ----
 
 fn fmt_decl(out: &mut String, decl: &Decl, mode: FmtMode) {
