@@ -84,8 +84,32 @@ pub struct Receipt {
     pub stdout_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observations_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub def_sig_hashes: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_effects: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
     pub timestamp_utc: String,
     pub hmac_sha256: String,
+}
+
+/// Optional Verified Code Mode execution metadata bound into a run receipt.
+#[derive(Debug, Clone, Default)]
+pub struct RunReceiptExtras {
+    pub def_sig_hashes: Option<BTreeMap<String, String>>,
+    pub declared_effects: Option<Vec<String>>,
+    pub tool_calls_count: Option<u64>,
+    pub tool_calls_digest: Option<String>,
+    pub verdict: Option<String>,
+    pub exit_code: Option<i32>,
+    pub stdout_sha256: Option<String>,
 }
 
 /// Inputs collected during a passing `ilo check` run to mint a signed receipt.
@@ -147,30 +171,54 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Compute canonical SHA-256 of the parsed+desugared AST artefact directly from source.
-pub fn compute_artefact_sha256_from_source(source_str: &str) -> Result<String, ReceiptError> {
-    let tokens = lexer::lex(source_str)
-        .map_err(|e| ReceiptError::verify_failed(format!("failed to lex target source: {e}")))?;
-    let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
-        .into_iter()
-        .map(|(t, r)| {
-            (
-                t,
-                ast::Span {
-                    start: r.start,
-                    end: r.end,
-                },
-            )
-        })
-        .collect();
-    let (mut program, parse_errors) = parser::parse(token_spans);
-    if !parse_errors.is_empty() {
-        return Err(ReceiptError::verify_failed(
-            "target source failed to parse during receipt artefact hashing".to_string(),
-        ));
-    }
+fn parse_source_for_receipt(path: &Path, source_str: &str) -> Result<ast::Program, ReceiptError> {
+    let mut program = if path.extension().and_then(|e| e.to_str()) == Some("iloc") {
+        crate::clear::parse_clear(source_str).map_err(|e| {
+            ReceiptError::verify_failed(format!(
+                "target ilo-clear source '{}' failed to parse during receipt hashing: {e}",
+                path.display()
+            ))
+        })?
+    } else {
+        let tokens = lexer::lex(source_str).map_err(|e| {
+            ReceiptError::verify_failed(format!("failed to lex target source: {e}"))
+        })?;
+        let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
+            .into_iter()
+            .map(|(t, r)| {
+                (
+                    t,
+                    ast::Span {
+                        start: r.start,
+                        end: r.end,
+                    },
+                )
+            })
+            .collect();
+        let (program, parse_errors) = parser::parse(token_spans);
+        if !parse_errors.is_empty() {
+            return Err(ReceiptError::verify_failed(
+                "target source failed to parse during receipt artefact hashing".to_string(),
+            ));
+        }
+        program
+    };
     ast::resolve_aliases(&mut program);
     ast::desugar_dot_var_index(&mut program);
+    Ok(program)
+}
+
+/// Compute canonical SHA-256 of the parsed+desugared AST artefact directly from source.
+pub fn compute_artefact_sha256_from_source(source_str: &str) -> Result<String, ReceiptError> {
+    compute_artefact_sha256_from_source_for_path(Path::new("source.@"), source_str)
+}
+
+/// Compute canonical SHA-256 of the parsed+desugared AST artefact, supporting both `.@`/`.ilo` and `.iloc`.
+pub fn compute_artefact_sha256_from_source_for_path(
+    path: &Path,
+    source_str: &str,
+) -> Result<String, ReceiptError> {
+    let program = parse_source_for_receipt(path, source_str)?;
     compute_artefact_sha256(&program)
 }
 
@@ -240,25 +288,35 @@ pub fn compute_transitive_imports_digest(
                 file_path.display()
             ))
         })?;
-        let tokens = lexer::lex(text).map_err(|e| {
-            ReceiptError::verify_failed(format!(
-                "failed to lex '{}' while hashing transitive imports: {e}",
-                file_path.display()
-            ))
-        })?;
-        let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
-            .into_iter()
-            .map(|(t, r)| {
-                (
-                    t,
-                    ast::Span {
-                        start: r.start,
-                        end: r.end,
-                    },
-                )
-            })
-            .collect();
-        let (program, _) = parser::parse(token_spans);
+        let program = if file_path.extension().and_then(|e| e.to_str()) == Some("iloc") {
+            crate::clear::parse_clear(text).map_err(|e| {
+                ReceiptError::verify_failed(format!(
+                    "failed to parse '{}' while hashing transitive imports: {e}",
+                    file_path.display()
+                ))
+            })?
+        } else {
+            let tokens = lexer::lex(text).map_err(|e| {
+                ReceiptError::verify_failed(format!(
+                    "failed to lex '{}' while hashing transitive imports: {e}",
+                    file_path.display()
+                ))
+            })?;
+            let token_spans: Vec<(lexer::Token, ast::Span)> = tokens
+                .into_iter()
+                .map(|(t, r)| {
+                    (
+                        t,
+                        ast::Span {
+                            start: r.start,
+                            end: r.end,
+                        },
+                    )
+                })
+                .collect();
+            let (program, _) = parser::parse(token_spans);
+            program
+        };
         let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
         for decl in &program.declarations {
             if let ast::Decl::Use {
@@ -360,6 +418,24 @@ fn payload_value(receipt: &Receipt) -> Value {
     );
     if let Some(ref out) = receipt.stdout_sha256 {
         map.insert("stdout_sha256".into(), Value::from(out.clone()));
+    }
+    if let Some(ref hashes) = receipt.def_sig_hashes {
+        map.insert("def_sig_hashes".into(), serde_json::json!(hashes));
+    }
+    if let Some(ref effects) = receipt.declared_effects {
+        map.insert("declared_effects".into(), serde_json::json!(effects));
+    }
+    if let Some(count) = receipt.tool_calls_count {
+        map.insert("tool_calls_count".into(), Value::from(count));
+    }
+    if let Some(ref digest) = receipt.tool_calls_digest {
+        map.insert("tool_calls_digest".into(), Value::from(digest.clone()));
+    }
+    if let Some(ref verdict) = receipt.verdict {
+        map.insert("verdict".into(), Value::from(verdict.clone()));
+    }
+    if let Some(exit_code) = receipt.exit_code {
+        map.insert("exit_code".into(), Value::from(exit_code));
     }
     map.insert("strict_mode".into(), Value::from(receipt.strict_mode));
     map.insert(
@@ -659,7 +735,8 @@ pub fn sign_receipt_in_memory(
     let source_sha256 = sha256_hex(input.source_bytes);
     let source_str = std::str::from_utf8(input.source_bytes)
         .map_err(|e| ReceiptError::verify_failed(format!("source file is not valid UTF-8: {e}")))?;
-    let artefact_sha256 = compute_artefact_sha256_from_source(source_str)?;
+    let artefact_sha256 =
+        compute_artefact_sha256_from_source_for_path(input.source_path, source_str)?;
     let imports_digest = compute_transitive_imports_digest(input.source_path)?;
     let tests_digest = compute_tests_digest(input.program, input.test_transcript);
     let policy_digest = compute_policy_digest(input.caps, input.max_steps, input.strict_mode);
@@ -679,12 +756,83 @@ pub fn sign_receipt_in_memory(
         engines_verified: input.engines_verified.to_vec(),
         stdout_sha256: None,
         observations_sha256: None,
+        def_sig_hashes: None,
+        declared_effects: None,
+        tool_calls_count: None,
+        tool_calls_digest: None,
+        verdict: None,
+        exit_code: None,
         timestamp_utc,
         hmac_sha256: String::new(),
     };
 
     let payload = payload_value(&receipt);
     receipt.hmac_sha256 = compute_hmac(&key_bytes, &payload)?;
+    Ok(receipt)
+}
+
+/// Sign and write a Verified Code Mode execution receipt from `ilo run --receipt`.
+pub fn sign_and_write_run_receipt(
+    input: &ReceiptInput<'_>,
+    extras: &RunReceiptExtras,
+    receipt_out_path: &Path,
+    explicit_key: Option<&Path>,
+) -> Result<Receipt, ReceiptError> {
+    let key_bytes = load_key_bytes(explicit_key, Some(input.source_path), true)?;
+    let source_sha256 = sha256_hex(input.source_bytes);
+    let source_str = std::str::from_utf8(input.source_bytes)
+        .map_err(|e| ReceiptError::verify_failed(format!("source file is not valid UTF-8: {e}")))?;
+    let artefact_sha256 =
+        compute_artefact_sha256_from_source_for_path(input.source_path, source_str)?;
+    let imports_digest = compute_transitive_imports_digest(input.source_path)?;
+    let tests_digest = compute_tests_digest(input.program, input.test_transcript);
+    let policy_digest = compute_policy_digest(input.caps, input.max_steps, input.strict_mode);
+    let timestamp_utc = chrono::Utc::now().to_rfc3339();
+
+    let mut receipt = Receipt {
+        schema_version: RECEIPT_SCHEMA_VERSION,
+        ilo_version: env!("CARGO_PKG_VERSION").to_string(),
+        source_path: input.source_path.to_string_lossy().into_owned(),
+        source_sha256,
+        artefact_sha256,
+        imports_digest,
+        tests_passed: input.tests_passed,
+        tests_digest,
+        policy_digest,
+        strict_mode: input.strict_mode,
+        engines_verified: input.engines_verified.to_vec(),
+        stdout_sha256: extras.stdout_sha256.clone(),
+        observations_sha256: None,
+        def_sig_hashes: extras.def_sig_hashes.clone(),
+        declared_effects: extras.declared_effects.clone(),
+        tool_calls_count: extras.tool_calls_count,
+        tool_calls_digest: extras.tool_calls_digest.clone(),
+        verdict: extras.verdict.clone(),
+        exit_code: extras.exit_code,
+        timestamp_utc,
+        hmac_sha256: String::new(),
+    };
+    let payload = payload_value(&receipt);
+    receipt.hmac_sha256 = compute_hmac(&key_bytes, &payload)?;
+
+    let pretty = serde_json::to_string_pretty(&receipt)
+        .map_err(|e| ReceiptError::verify_failed(format!("failed to format receipt JSON: {e}")))?;
+    if let Some(parent) = receipt_out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| {
+            ReceiptError::verify_failed(format!(
+                "cannot create receipt parent dir '{}': {e}",
+                parent.display()
+            ))
+        })?;
+    }
+    fs::write(receipt_out_path, format!("{pretty}\n")).map_err(|e| {
+        ReceiptError::verify_failed(format!(
+            "cannot write receipt '{}': {e}",
+            receipt_out_path.display()
+        ))
+    })?;
     Ok(receipt)
 }
 
@@ -821,7 +969,8 @@ pub fn verify_receipt_file(
     let source_str = std::str::from_utf8(&source_bytes).map_err(|e| {
         ReceiptError::verify_failed(format!("target source file is not valid UTF-8: {e}"))
     })?;
-    let actual_artefact_sha = compute_artefact_sha256_from_source(source_str)?;
+    let actual_artefact_sha =
+        compute_artefact_sha256_from_source_for_path(&source_path, source_str)?;
     if actual_artefact_sha != receipt.artefact_sha256 {
         return Err(ReceiptError::verify_failed(format!(
             "artefact_sha256 mismatch (expected {}, got {})",

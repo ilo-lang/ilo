@@ -4360,6 +4360,7 @@ fn dispatch_cli(cli: cli::Cli, bare_has_bin: bool) -> i32 {
             cli.global.explicit_json(),
             ilo::output_mode::resolve_compact_json(cli.global.compact, cli.global.no_compact),
         ),
+        Some(cli::Cmd::McpBridge(mb)) => mcp_bridge_cmd(mb),
 
         Some(cli::Cmd::Version) => version_cmd(cli.global.explicit_json()),
         Some(cli::Cmd::Add(a)) => std::process::exit(ilo::pkg::cmd_add(&a.package)),
@@ -4735,6 +4736,7 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_env: None,
                     ro_dir: None,
                     rw_dir: None,
+                    bridge: cli::args::McpBridgeRunArgs::default(),
                     rest: args[m + 1..].to_vec(),
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4767,6 +4769,7 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_env: None,
                     ro_dir: None,
                     rw_dir: None,
+                    bridge: cli::args::McpBridgeRunArgs::default(),
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4804,6 +4807,7 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_env: None,
                     ro_dir: None,
                     rw_dir: None,
+                    bridge: cli::args::McpBridgeRunArgs::default(),
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4836,6 +4840,7 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_env: None,
                     ro_dir: None,
                     rw_dir: None,
+                    bridge: cli::args::McpBridgeRunArgs::default(),
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4868,6 +4873,7 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
                     allow_env: None,
                     ro_dir: None,
                     rw_dir: None,
+                    bridge: cli::args::McpBridgeRunArgs::default(),
                     rest: vec![],
                 };
                 return dispatch_run(run_args, mode, explicit_json, no_hints, silent);
@@ -4912,6 +4918,7 @@ fn dispatch_bare_args(raw_args: Vec<String>, global: &cli::Global) -> i32 {
         allow_env: bare_allow_env,
         ro_dir: bare_ro_dir,
         rw_dir: bare_rw_dir,
+        bridge: cli::args::McpBridgeRunArgs::default(),
         rest,
     };
     dispatch_run(run_args, mode, explicit_json, no_hints, silent)
@@ -6029,6 +6036,47 @@ fn block_cmd(b: cli::args::BlockArgs, explicit_json: bool, global_max_steps: Opt
     }
 }
 
+fn mcp_bridge_cmd(args: cli::args::McpBridgeArgs) -> i32 {
+    match args.cmd {
+        cli::args::McpBridgeCmd::Stub(stub) => {
+            let tools = if let Some(ref manifest_path) = stub.manifest {
+                match tools::mcp_bridge::parse_manifest_file(std::path::Path::new(manifest_path)) {
+                    Ok(ts) => ts,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 1;
+                    }
+                }
+            } else if let Some(ref cmd_line) = stub.stdio_cmd {
+                match tools::mcp_bridge::discover_tools_from_stdio(cmd_line) {
+                    Ok(ts) => ts,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 1;
+                    }
+                }
+            } else {
+                eprintln!(
+                    "error: `ilo mcp-bridge stub` requires --manifest <tools.json> or --stdio-cmd <cmd>"
+                );
+                return 1;
+            };
+
+            let clear_mode = !stub.dense;
+            let rendered = tools::mcp_bridge::generate_stubs(&tools, clear_mode);
+            if let Some(ref out_path) = stub.output {
+                if let Err(e) = std::fs::write(out_path, &rendered) {
+                    eprintln!("error: failed to write stubs to '{}': {e}", out_path);
+                    return 1;
+                }
+            } else {
+                print!("{rendered}");
+            }
+            0
+        }
+    }
+}
+
 fn facts_cmd(fa: cli::args::FactsArgs, as_json: bool, compact: bool) -> i32 {
     let source = match std::fs::read_to_string(&fa.source) {
         Ok(s) => s,
@@ -6860,6 +6908,94 @@ fn dispatch_run(
     };
     program.source = Some(source.clone());
 
+    // MCP Bridge injection (`--mcp-manifest` / `--mcp-stdio` / `--mock-tools`):
+    // Works in all builds (no tokio/tools feature required), enforces fail-closed
+    // `--allow-tool` allowlist + `--max-tool-calls` budget, and logs secret-scrubbed
+    // SHA-256 tool call entries for `--receipt`.
+    let bridge_active = r.bridge.mcp_manifest.is_some()
+        || r.bridge.mcp_stdio.is_some()
+        || r.bridge.mock_tools.is_some();
+    let mut bridge_provider: Option<tools::mcp_bridge::McpBridgeProvider> = None;
+    if bridge_active {
+        let bridge_tools = if let Some(ref manifest_path) = r.bridge.mcp_manifest {
+            match tools::mcp_bridge::parse_manifest_file(std::path::Path::new(manifest_path)) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            }
+        } else if let Some(ref cmd_line) = r.bridge.mcp_stdio {
+            match tools::mcp_bridge::discover_tools_from_stdio(cmd_line) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            }
+        } else {
+            eprintln!("error: --mock-tools requires --mcp-manifest <tools.json>");
+            return 1;
+        };
+
+        let existing_tools: std::collections::HashSet<String> = program
+            .declarations
+            .iter()
+            .filter_map(|d| match d {
+                ast::Decl::Tool { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut injected: Vec<ast::Decl> = tools::mcp_bridge::tool_decls(&bridge_tools)
+            .into_iter()
+            .filter(|d| match d {
+                ast::Decl::Tool { name, .. } => !existing_tools.contains(name),
+                _ => true,
+            })
+            .collect();
+        injected.append(&mut program.declarations);
+        program.declarations = injected;
+
+        let allowed = tools::mcp_bridge::parse_allow_tools(&r.bridge.allow_tool);
+        let provider = if let Some(ref mock_path) = r.bridge.mock_tools {
+            let fixtures = match tools::mcp_bridge::MockToolFixtures::from_file(
+                std::path::Path::new(mock_path),
+            ) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            };
+            tools::mcp_bridge::McpBridgeProvider::new_mock(
+                bridge_tools,
+                allowed,
+                r.bridge.max_tool_calls,
+                fixtures,
+            )
+        } else if let Some(ref cmd_line) = r.bridge.mcp_stdio {
+            match tools::mcp_bridge::McpBridgeProvider::new_stdio(
+                bridge_tools,
+                allowed,
+                r.bridge.max_tool_calls,
+                cmd_line,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            }
+        } else {
+            tools::mcp_bridge::McpBridgeProvider::new_deny_only(
+                bridge_tools,
+                allowed,
+                r.bridge.max_tool_calls,
+            )
+        };
+        bridge_provider = Some(provider);
+    }
+
     // MCP injection
     #[cfg(not(feature = "tools"))]
     if mcp_config_path.is_some() {
@@ -6999,7 +7135,106 @@ fn dispatch_run(
     }
 
     // Dispatch based on mode flags
-    let exit_code = if r.bench {
+    let exit_code = if bridge_provider.is_some() || r.bridge.receipt.is_some() {
+        let rest = &r.rest;
+        let (func_name, raw) = resolve_engine_func_name(&program, rest);
+        let run_args = parse_cli_args_typed(&program, func_name, raw);
+        if let Err(code) = check_cli_arity(&program, func_name, run_args.len(), &source, mode) {
+            return code;
+        }
+        if let Err(code) = check_cli_arg_types(&program, func_name, &run_args, &source, mode) {
+            return code;
+        }
+        let compiled = match vm::compile(&program) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Compile error: {e}");
+                return 1;
+            }
+        };
+        let suppress = program_result_should_suppress(&program, func_name);
+        let vm_res = if let Some(ref provider) = bridge_provider {
+            vm::run_with_sync_tools_and_caps(&compiled, func_name, run_args, provider, caps.clone())
+        } else {
+            vm::run_with_caps(&compiled, func_name, run_args, caps.clone())
+        };
+        let (code, stdout_hash) = match vm_res {
+            Ok(val) => {
+                let rendered = format!("{val}");
+                print_value(&val, explicit_json, suppress);
+                (
+                    program_exit_code(&val),
+                    Some(ilo::receipt::sha256_hex(rendered.as_bytes())),
+                )
+            }
+            Err(e) => {
+                report_diagnostic(&Diagnostic::from(&e).with_source(source.to_string()), mode);
+                (1, None)
+            }
+        };
+
+        if let Some(ref receipt_path) = r.bridge.receipt {
+            if !is_file {
+                eprintln!("error: --receipt requires a source file path");
+                return 1;
+            }
+            let src_path = std::path::Path::new(source_arg);
+            let source_bytes = match std::fs::read(src_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!(
+                        "error: failed to read source '{}' for receipt: {e}",
+                        source_arg
+                    );
+                    return 1;
+                }
+            };
+            let audit = bridge_provider
+                .as_ref()
+                .map(|p| p.audit_log())
+                .unwrap_or_default();
+            let (tool_calls_count, tool_calls_digest) = bridge_provider
+                .as_ref()
+                .map(|p| {
+                    let (c, d) = p.audit_digest_and_count();
+                    (Some(c), Some(d))
+                })
+                .unwrap_or((None, None));
+            let extras = ilo::receipt::RunReceiptExtras {
+                def_sig_hashes: Some(tools::mcp_bridge::program_def_sig_hashes(&program)),
+                declared_effects: Some(tools::mcp_bridge::program_declared_effects(
+                    &program, &audit,
+                )),
+                tool_calls_count,
+                tool_calls_digest,
+                verdict: Some(if code == 0 { "pass" } else { "fail" }.to_string()),
+                exit_code: Some(code),
+                stdout_sha256: stdout_hash,
+            };
+            let engines = vec!["vm".to_string()];
+            let input = ilo::receipt::ReceiptInput {
+                source_path: src_path,
+                source_bytes: &source_bytes,
+                program: &program,
+                tests_passed: 0,
+                test_transcript: &[],
+                caps: &caps,
+                max_steps: ilo::runtime_guard::max_steps(),
+                strict_mode: r.strict,
+                engines_verified: &engines,
+            };
+            if let Err(e) = ilo::receipt::sign_and_write_run_receipt(
+                &input,
+                &extras,
+                std::path::Path::new(receipt_path),
+                r.bridge.key.as_deref().map(std::path::Path::new),
+            ) {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        }
+        code
+    } else if r.bench {
         let func_name = r.rest.first().map(|s| s.as_str());
         let raw = if r.rest.len() > 1 {
             &r.rest[1..]
@@ -13784,6 +14019,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -13821,6 +14057,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -13862,6 +14099,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -13900,6 +14138,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec!["f".to_string(), "1".to_string()],
         };
         // no_hints = false → hints emitted (to stderr, so just verify no panic)
@@ -13936,6 +14175,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec!["f".to_string(), "1".to_string()],
         };
         // no_hints = true → hints suppressed
@@ -13974,6 +14214,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec![],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -14012,6 +14253,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec!["f".to_string(), "1".to_string()],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -14564,6 +14806,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec!["f".to_string(), "PATH".to_string()],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);
@@ -14604,6 +14847,7 @@ mod tests {
             allow_env: Some(String::new()),
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec!["f".to_string(), "PATH".to_string()],
         };
         // Exits 1 because the top-level Err value is ilo's non-zero exit convention,
@@ -14642,6 +14886,7 @@ mod tests {
             allow_env: Some("PATH".to_string()),
             ro_dir: None,
             rw_dir: None,
+            bridge: cli::args::McpBridgeRunArgs::default(),
             rest: vec!["f".to_string(), "PATH".to_string()],
         };
         let code = dispatch_run(run_args, OutputMode::Text, false, false, false);

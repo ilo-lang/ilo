@@ -83,3 +83,12 @@ ilo tools --mcp m.json [--ilo|--json|--full|--graph]
 ## Failures
 
 Errors become `^"..."` Results; propagate with `!` or match. Common: timeout (default 60s), non-2xx (`^"status N"`), MCP crash (`^"server gone"`), shape mismatch, policy violation (`^"policy: domain mismatch"`, `^"policy: token budget exceeded"`, `^"policy: rate limit exceeded"`). Retries apply before error surfaces (policy checks run before retries).
+
+## Verified Code Mode (`ilo mcp-bridge`)
+
+Generate typed stubs from an MCP `tools/list` manifest (or live stdio server) and run sandboxed multi-tool workflows with fail-closed allowlists, call budgets, offline mocks, and HMAC receipts:
+
+```
+ilo mcp-bridge stub --manifest tools.json [--clear|--dense] [-o stubs.iloc]
+ilo run --mcp-manifest tools.json --sandbox --allow-tool a,b --max-tool-calls 10 --mock-tools mocks.json --receipt receipt.json script.iloc
+```

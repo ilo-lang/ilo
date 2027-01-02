@@ -9350,6 +9350,44 @@ pub fn run_with_tools(
     .call(func_idx, args)
 }
 
+/// Run a compiled program with a synchronous `ToolProvider` (such as
+/// `McpBridgeProvider`) AND an active `Caps` sandbox policy in any build
+/// configuration (no `tokio` runtime required).
+pub fn run_with_sync_tools_and_caps(
+    compiled: &CompiledProgram,
+    func_name: Option<&str>,
+    args: Vec<Value>,
+    provider: &dyn crate::tools::ToolProvider,
+    caps: Arc<Caps>,
+) -> Result<Value, VmRuntimeError> {
+    let target = match func_name {
+        Some(name) => name.to_string(),
+        None => compiled
+            .func_names
+            .iter()
+            .enumerate()
+            .find(|(i, name)| {
+                !compiled.is_tool.get(*i).copied().unwrap_or(false) && !name.starts_with("__")
+            })
+            .map(|(_, name)| name.clone())
+            .ok_or_else(|| VmRuntimeError {
+                error: VmError::NoFunctionsDefined,
+                span: None,
+                call_stack: Vec::new(),
+            })?,
+    };
+    let func_idx = compiled.func_index(&target).ok_or_else(|| VmRuntimeError {
+        error: VmError::UndefinedFunction {
+            name: target.clone(),
+        },
+        span: None,
+        call_stack: Vec::new(),
+    })?;
+    check_entry_arity(compiled, func_idx, &target, args.len())?;
+    let _caps_guard = crate::caps::enter_active_caps(caps.clone());
+    VM::new_with_sync_tools_and_caps(compiled, provider, caps).call(func_idx, args)
+}
+
 /// Run a compiled program with a per-statement trace callback (ILO-343).
 ///
 /// Installs the same `TRACE_HOOK` thread-local used by the tree-walker's
@@ -9532,6 +9570,26 @@ impl<'a> VM<'a> {
             #[cfg(feature = "tools")]
             tokio_runtime: Some(runtime),
             caps: Arc::new(Caps::default()),
+            execute_stop_depth: 0,
+        }
+    }
+
+    fn new_with_sync_tools_and_caps(
+        program: &'a CompiledProgram,
+        provider: &'a dyn crate::tools::ToolProvider,
+        caps: Arc<Caps>,
+    ) -> Self {
+        VM {
+            program,
+            stack: Vec::with_capacity(4096),
+            frames: Vec::with_capacity(64),
+            arena: BumpArena::new(),
+            last_ci: 0,
+            last_ip: 0,
+            tool_provider: Some(provider),
+            #[cfg(feature = "tools")]
+            tokio_runtime: None,
+            caps,
             execute_stop_depth: 0,
         }
     }
@@ -11381,7 +11439,22 @@ impl<'a> VM<'a> {
                             }
                         }
 
-                        let result: Value = {
+                        let result: Value = if let Some(sync_res) =
+                            _provider.call_sync(_tool_name, value_args.clone())
+                        {
+                            match sync_res {
+                                Ok(v) => v,
+                                Err(
+                                    crate::tools::ToolError::PolicyDenied(msg)
+                                    | crate::tools::ToolError::BudgetExceeded(msg),
+                                ) => {
+                                    vm_err!(VmError::Runtime(msg));
+                                }
+                                Err(e) => {
+                                    Value::Err(Box::new(Value::Text(Arc::new(e.to_string()))))
+                                }
+                            }
+                        } else {
                             #[cfg(feature = "tools")]
                             {
                                 if let Some(rt) = self.tokio_runtime {

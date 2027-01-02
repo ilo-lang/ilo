@@ -10211,12 +10211,22 @@ fn call_function(env: &mut Env, name: &str, args: Vec<Value>) -> Result<Value> {
                     }
                 }
             }
-            if let Some(ref _provider) = env.tool_provider {
+            if let Some(ref provider) = env.tool_provider {
+                if let Some(sync_res) = provider.call_sync(&name, args.clone()) {
+                    return match sync_res {
+                        Ok(v) => Ok(v),
+                        Err(
+                            crate::tools::ToolError::PolicyDenied(msg)
+                            | crate::tools::ToolError::BudgetExceeded(msg),
+                        ) => Err(RuntimeError::new("ILO-R098", msg)),
+                        Err(e) => Err(RuntimeError::new("ILO-R099", e.to_string())),
+                    };
+                }
                 #[cfg(feature = "tools")]
                 {
                     if let Some(ref rt) = env.tokio_runtime {
                         return rt
-                            .block_on(_provider.call(&name, args))
+                            .block_on(provider.call(&name, args))
                             .map_err(|e| RuntimeError::new("ILO-R099", e.to_string()));
                     }
                 }

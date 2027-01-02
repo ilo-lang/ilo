@@ -164,6 +164,79 @@ pub enum Cmd {
 
     /// Export whole-program static witness facts (`ilo facts <file> [--json] [--compact]`).
     Facts(FactsArgs),
+
+    /// Verified Code Mode MCP bridge (`ilo mcp-bridge stub --manifest <tools.json>`).
+    #[command(name = "mcp-bridge")]
+    McpBridge(McpBridgeArgs),
+}
+
+// ── McpBridge ─────────────────────────────────────────────────────────────────
+
+#[derive(Args, Debug)]
+pub struct McpBridgeArgs {
+    #[command(subcommand)]
+    pub cmd: McpBridgeCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum McpBridgeCmd {
+    /// Generate typed ilo `tool` stubs from an MCP `tools/list` JSON manifest or live stdio server.
+    Stub(McpBridgeStubArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct McpBridgeStubArgs {
+    /// Path to MCP `tools/list` JSON manifest.
+    #[arg(long = "manifest")]
+    pub manifest: Option<String>,
+
+    /// Live MCP stdio server command to query `tools/list` from (e.g. `"node server.js"`).
+    #[arg(long = "stdio-cmd", conflicts_with = "manifest")]
+    pub stdio_cmd: Option<String>,
+
+    /// Emit `ilo-clear` (`.iloc`) stubs (default unless `--dense` is set).
+    #[arg(long, conflicts_with = "dense")]
+    pub clear: bool,
+
+    /// Emit canonical dense (`.@`) stubs.
+    #[arg(long, conflicts_with = "clear")]
+    pub dense: bool,
+
+    /// Write stubs to a file instead of stdout.
+    #[arg(short = 'o', long = "output")]
+    pub output: Option<String>,
+}
+
+/// Verified Code Mode MCP bridge + execution receipt flags on `ilo run`.
+#[derive(Args, Debug, Clone, Default)]
+pub struct McpBridgeRunArgs {
+    /// MCP `tools/list` JSON manifest: injects typed `tool` declarations before verify/run.
+    #[arg(long = "mcp-manifest")]
+    pub mcp_manifest: Option<String>,
+
+    /// Fail-closed tool allowlist (comma-separated or repeatable, e.g. `--allow-tool get_user,list_orders`).
+    #[arg(long = "allow-tool", value_name = "TOOLS")]
+    pub allow_tool: Vec<String>,
+
+    /// Hard maximum number of MCP tool calls permitted during execution.
+    #[arg(long = "max-tool-calls", value_name = "N")]
+    pub max_tool_calls: Option<u64>,
+
+    /// Deterministic offline mock fixtures JSON for MCP tool calls (zero network/host I/O).
+    #[arg(long = "mock-tools", value_name = "PATH")]
+    pub mock_tools: Option<String>,
+
+    /// Live MCP stdio server command for dispatching allowed tool calls.
+    #[arg(long = "mcp-stdio", value_name = "CMD", conflicts_with = "mock_tools")]
+    pub mcp_stdio: Option<String>,
+
+    /// Mint an HMAC-SHA256 signed execution `receipt.json` (verifiable via `ilo receipt verify`).
+    #[arg(long = "receipt", value_name = "PATH")]
+    pub receipt: Option<String>,
+
+    /// Explicit external HMAC key path for `--receipt` (must live outside project/git dir).
+    #[arg(long = "key", value_name = "PATH")]
+    pub key: Option<String>,
 }
 
 // ── Prove ─────────────────────────────────────────────────────────────────────
@@ -582,6 +655,10 @@ pub struct RunArgs {
     /// (comma-separated). Automatically activates fail-closed sandbox mode.
     #[arg(long = "rw-dir", value_name = "DIRS")]
     pub rw_dir: Option<String>,
+
+    /// Verified Code Mode MCP bridge and signed receipt flags.
+    #[command(flatten)]
+    pub bridge: McpBridgeRunArgs,
 
     /// Remaining positional args: optional function name + call arguments.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -1542,6 +1619,7 @@ mod tests {
             allow_env: None,
             ro_dir: None,
             rw_dir: None,
+            bridge: McpBridgeRunArgs::default(),
             rest: vec![],
         };
         assert_eq!(r.effective_engine(), Engine::Default);
